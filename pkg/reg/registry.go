@@ -738,8 +738,3 @@ func rawArgs(req *mcp.CallToolRequest) []byte {
 	}
 	return req.Params.Arguments
 }
-
-// summary used to render a result for the audit trail by taking the FIRST
-// text block — one of two definitions of "what did the tool say" in this
-// repository (pkg/httpapi joined them all). There is one now:
-// render.ResultText.

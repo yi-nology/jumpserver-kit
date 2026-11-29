@@ -34,6 +34,11 @@ func TestReadOnlyRefusesEveryWriteEvenConfirmed(t *testing.T) {
 		"jmsx_collect_multi",
 		"jmsx_exec_multi",
 		"jmsx_bg_start",
+		// The seventh conditional tool (added later than the issue's six):
+		// bg_check is read-shaped but cleanup=true deletes the job's output
+		// markers, so it is a conditional write too. The mirror was stale
+		// without it — a new conditional tool used to make no test red.
+		"jmsx_bg_check",
 	}
 	unconditional := []string{
 		"jmsx_put_file",

@@ -7,6 +7,22 @@
 
 ### 变更
 
+- **CI 变异守卫的路径→脚本映射收敛为唯一一份**：filter step 算出 `scripts`
+  传给 `Run mutation sweeps`，不再两处各写一份。原 filter 正则缺 `pkg/render`
+  / `pkg/jmsapi` / `pkg/rpcapi` / `pkg/faces` / `cmd`（映射认、filter 不认），
+  且 `pkg/errs` / `model/jms` / `pkg/httpapi` / `pkg/testsupport` 两边都不认
+  ⇒ 改这些守卫时 filter 判 `run=false`，映射那几行永远执行不到，变异自证被
+  静默跳过（守卫看着有、其实没牙）。顺带补 `pkg/risk` → primitive-guards
+  （它扫 `risk.go` 的 `TestRehearsal` 却不跑）。
+- **只读矩阵补第 7 个条件工具 `jmsx_bg_check`**：矩阵注释声称「镜像执行面
+  目录」，却漏了后加的 bg_check（cleanup=true 删作业标记，是条件写）——
+  镜像关系曾是假话，新增条件工具不会让任何测试变红。
+- **RPC 目录行补逐字段断言**：`risk` / `input_schema` / `output_schema` 与
+  registry 的 `Catalogue()` 比对。该拷贝是手写的（rpcapi.go），原先只断
+  name/description/confirm ⇒ 丢字段不会红，而 HTTP 面直接序列化无此问题。
+- 删 `registry.go` 末尾描述已删除 `summary` 的墓碑注释（其历史价值已由
+  `render.ResultText` 的注释承载）。
+
 ### 新增
 
 ### 修复

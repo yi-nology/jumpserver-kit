@@ -180,6 +180,32 @@ func TestRPCFaceServesTheCatalogue(t *testing.T) {
 			t.Errorf("echo must not carry a confirm column: %+v", row)
 		}
 	}
+	// The wire row must carry the SAME risk and shapes the registry
+	// declares. That copy is hand-written (rpcapi.go), so a field dropped
+	// here would leave the RPC catalogue quietly poorer than the HTTP one,
+	// which serializes the entry directly. The assertions above only
+	// covered name/description/confirm — risk and both schemas could
+	// vanish without a single red.
+	declared := map[string]reg.CatalogueEntry{}
+	for _, c := range r.Catalogue() {
+		declared[c.Name] = c
+	}
+	for _, row := range rows {
+		c, ok := declared[row.Name]
+		if !ok {
+			t.Errorf("row %q is not in the registry's catalogue", row.Name)
+			continue
+		}
+		if row.Risk != c.Risk {
+			t.Errorf("row %q risk = %q, registry says %q", row.Name, row.Risk, c.Risk)
+		}
+		if string(row.InputSchema) != string(c.InputSchema) {
+			t.Errorf("row %q input schema drifted from the registry's", row.Name)
+		}
+		if string(row.OutputSchema) != string(c.OutputSchema) {
+			t.Errorf("row %q output schema drifted from the registry's", row.Name)
+		}
+	}
 }
 
 func TestRPCFaceTextIsTheOneDefinition(t *testing.T) {
