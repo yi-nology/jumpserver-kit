@@ -7,6 +7,12 @@
 
 ### 变更
 
+### 新增
+
+### 修复
+
+## [0.14.0] - 2026-11-29
+### 变更
 - **CI 变异守卫的路径→脚本映射收敛为唯一一份**：filter step 算出 `scripts`
   传给 `Run mutation sweeps`，不再两处各写一份。原 filter 正则缺 `pkg/render`
   / `pkg/jmsapi` / `pkg/rpcapi` / `pkg/faces` / `cmd`（映射认、filter 不认），
@@ -23,8 +29,6 @@
 - 删 `registry.go` 末尾描述已删除 `summary` 的墓碑注释（其历史价值已由
   `render.ResultText` 的注释承载）。
 
-### 新增
-
 ### 修复
 - **只读模式对经 `reg.Add` 注册的工具整体失效**（#38，安全）：`reg.Add`
   曾给每个注册工具无条件写 guardx 的 `AllowedTools` 白名单，而 guardx 的
@@ -35,7 +39,6 @@
   capability 段在只读模式下对非只读工具覆盖 gate 的 Allow，使「只读拒绝
   一切写」成为结构性保证，不再依赖 guardx 判定序。补 6 个条件工具 + 5 个
   无条件工具的只读×confirm 矩阵与默认模式对照测试。
-
 ## [0.13.0] - 2026-11-12
 ### 修复
 - **kubectl 的「创建并进去执行」载荷全族重判**（#28）：剥壳表的 kubectl
