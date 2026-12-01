@@ -20,6 +20,21 @@ handler）里，而**要证明会红的守卫有一部分在服务仓里**（答
 
 没有这个环境变量时用同级目录约定（见 script/workset.py）。
 
+地板（依赖版本）由本脚本**自己钉死**，不继承外面的 go.work（issue #41）：
+
+    - 本仓（kit）里的测试一律 `GOWORK=off`：kit 自己的 go.mod 地板。
+      变异登记（哪些「该杀」、哪些是登记的边界）按这套地板校准 —— 换一套
+      地板，同一份登记就是另一套判词：CI 的工作集把 guardx 从 v0.23.4 抬到
+      v0.28.0 之后，kit 自己的 pkg/redact、pkg/audit 守卫测试在那一套下
+      **未变异就红**（上游 v0.24–v0.28 的 over-mask 改动）。
+    - 服务仓里的测试用本脚本**自己生成**的工作集 go.work（`use` 全部仓根）：
+      服务仓经 go.mod require 从 module cache 解析 kit，不接线时对 kit 源码
+      的 overlay 变异**到不了编译里** —— 守卫看着是假的，其实变异没在场
+      （「词表漏掉 authorization」在单模块基线里假活，差异全在这）。
+
+所以数字作数有两道自检：canary（overlay 生效）+ 基线（守卫测试未变异时必须
+先绿 —— 地板漂了就当场红出来，而不是把「地板漂了」误报成「守卫是假的」）。
+
 每个变异都是**一处**改动：把修复退回旧行为，然后跑那个本该拦住它的测试。
 测试**变红** = 那个守卫是真的；测试**仍绿** = 那个守卫是假的（脚本会列出来
 并以非零码退出）。
@@ -28,6 +43,7 @@ handler）里，而**要证明会红的守卫有一部分在服务仓里**（答
 副本，go test 用 -overlay 把它盖到真实路径上。
 """
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -54,6 +70,87 @@ ROOTS = workset.roots(__file__)
 # 给子进程（go test）的多仓工作集：守卫可能需要回头指着自己那个仓。
 SIBLING_ENV = workset.sibling_env(ROOTS)
 OUT = "/tmp/jms-mutants"
+
+# ⚠️ 地板（依赖版本）必须**钉死**，不能继承外面的 go.work（issue #41）。
+#
+# 同一份登记、同一份代码，在两套地板下是两套判词：
+#   - kit 自己的 go.mod 地板（guardx v0.23.4）：登记校准的那一套 —— 散文
+#     兜底三条「该杀」确实被杀，「键名规则」那条登记边界确实仍绿；
+#   - CI 三仓工作集的 MVS 地板（服务仓把 guardx 抬到 v0.28.0）：kit 的
+#     pkg/redact、pkg/audit 守卫测试**未变异就红**（guardx v0.24–v0.28 的
+#     over-mask：credential-kv 的未引号值吃到行尾——`&` 后的尾巴、下一截
+#     正文一起被掩；凭证词可带 `[-_]` 后续段、词表收编 `keys?`——SESSION/
+#     KEY_ID/MONKEY/PUBLIC_KEY 这些本仓**故意不掩**的键名被掩）⇒ 三条散文
+#     变异因「上游过掩把形状也盖住了」而假活，「键名规则」那条报「变红」
+#     其实是基线红。
+# ⇒ 谁的测试吃谁的地板：本仓（kit）的家 GOWORK=off；服务仓的家走本脚本
+#   自己生成的工作集（见 sibling_gowork）—— 这一半要接线，不能省：kit
+#   源码的变异必须落到服务仓守卫编译的那份 kit 上。
+def _go_directive(root):
+    """go.mod 的 go 行 —— 生成 go.work 时取工作集里最高的那一个。"""
+    with open(os.path.join(root, "go.mod"), encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("go "):
+                return line.split()[1]
+    raise SystemExit(f"⚠️  {root}/go.mod 里没有 go 行")
+
+
+_SIBLING_GOWORK = None
+
+
+def sibling_gowork():
+    """服务仓的测试用的那份工作集 go.work（本脚本自己生成，只写 OUT）。
+
+    ⚠️ 为什么不直接用外面的 go.work：本仓的测试要吃 kit 的地板（GOWORK=off），
+    服务仓的测试要能编译**本仓这份** kit —— 两件事对同一份环境的要求相反；
+    而且「外面接没接、接的是谁」不该改变数字（本机与 CI 必须同一套判词）。
+    ⚠️ 只写 OUT（本脚本自己的临时目录），三个仓一个字节都不碰。
+    ⚠️ 文件名带工作集的指纹：两轮扫描（比如一轮对着真仓、一轮对着 /tmp 里
+      的副本）并发时，固定文件名会被**后写的覆盖** —— 先跑的那轮后半段的
+      go test 就在另一个工作集里跑（cwd 不在 use 列表里 ⇒ setup failed ⇒
+      一整批「编译失败」，而谁写了那份文件没人知道）。按 roots 命名：同一
+      个工作集共享一份，不同的工作集互相看不见。
+    """
+    global _SIBLING_GOWORK
+    if _SIBLING_GOWORK is not None:
+        return _SIBLING_GOWORK
+    if len(ROOTS) < 2:
+        # 没有兄弟仓就没有「服务仓的家」，也无可接线 —— kit 的家反正是
+        # GOWORK=off，这份文件没人用。
+        _SIBLING_GOWORK = ""
+        return _SIBLING_GOWORK
+    os.makedirs(OUT, exist_ok=True)
+    tag = hashlib.sha1("\n".join(ROOTS).encode()).hexdigest()[:12]
+    path = os.path.join(OUT, f"workset-{tag}.go.work")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"go {max(_go_directive(r) for r in ROOTS)}\n\nuse (\n")
+        for r in ROOTS:
+            f.write(f"\t{r}\n")
+        f.write(")\n")
+    _SIBLING_GOWORK = path
+    return _SIBLING_GOWORK
+
+
+def test_env(repo):
+    """go test 子进程的环境：地板按「家」钉死，外面的 go.work 一律不继承。
+
+    ⚠️ 本仓（kit）的家：GOWORK=off —— kit 自己的 go.mod 地板，登记的校准
+    基准（issue #41：CI 的工作集把它抬成 guardx v0.28.0，kit 的守卫测试
+    未变异就红，四条存活全是那套地板的影子）。
+    ⚠️ 服务仓的家：本脚本自己生成的工作集 go.work —— 服务仓经 go.mod
+    require 从 module cache 解析 kit，不接线时对 kit 源码的 overlay 变异
+    到不了编译里，守卫看着是假的（2026-11-29 的单模块基线里「词表漏掉
+    authorization」「词表长出自家参数名」就是这么假活的）。
+    ⚠️ GOWORK 显式赋值（off 或本脚本那份文件）：`{**os.environ}` 会把外面
+    的 GOWORK 带进来，必须在后面覆盖掉。
+    """
+    env = {**os.environ, "GOFLAGS": "-mod=readonly", "GOPROXY": "off",
+           "PWD": repo, "JMS_SIBLING_ROOTS": SIBLING_ENV}
+    if os.path.realpath(repo) == ROOT:
+        env["GOWORK"] = "off"
+    else:
+        env["GOWORK"] = sibling_gowork() or "off"
+    return env
 
 
 def _at(relpath):
@@ -1096,8 +1193,9 @@ def run_one(name, files, test, pkg, verbose):
             # every mutant runs against UNMUTATED code.
             #
             # ⚠️ JMS_SIBLING_ROOTS 一起传下去：守卫要知道另外两个仓在哪。
-            env={**os.environ, "GOFLAGS": "-mod=readonly", "GOPROXY": "off",
-                 "PWD": repo, "JMS_SIBLING_ROOTS": SIBLING_ENV})
+            # ⚠️ GOWORK 由 test_env 按家钉死（kit 的家 = off，服务仓的家 =
+            #    本脚本生成的工作集），外面的 go.work 不继承。
+            env=test_env(repo))
         out = p.stdout + p.stderr
         # ⚠️ The test has to have RUN. A -run pattern that matches nothing
         # exits 0 — and "nothing ran, so it is green" is exactly how a
@@ -1124,6 +1222,47 @@ def run_one(name, files, test, pkg, verbose):
             print(f"🧱 {name}: 编译失败（编译器逮住了改动，测试没跑到 —— 不算守卫立功）")
         return "build-failed"
     return "green"
+
+
+def baseline_failures(verbose):
+    """守卫测试在**未变异**时必须先绿 —— 这是数字作数的前提。
+
+    ⚠️ 变异扫描的全部判词都建立在「守卫测试本来是绿的」上：一条变异让测试
+    变红 = 守卫逮住了它。基线本身红的地板下，「变红」与变异无关（issue #41
+    实测：工作集把 guardx 抬到 v0.28 后 TestScrubbingKeepsTheDocumentReadable
+    未变异就红 ⇒ 「键名规则」那条登记边界被误判成「变红了 ⇒ 复核登记」，
+    其实 kit 层一根牙都没长）。
+    ⇒ 开扫之前，把每一组（仓 × 包）里的全部目标测试**未变异**跑一遍；有红
+      就逐条点名并以非零码退出 —— 「地板漂了」是自己的红，不能混进
+      「守卫是假的」，也不许把它当成守卫立功。
+    ⚠️ 按组而不是逐条跑：一组一次 go test（-run 用轮替式），几十条目标的
+      基线只花九次调用；整组有红才逐条再跑，把红的名字报出来。
+    """
+    plans = [(t, p) for _f, t, p in M.values()]
+    plans += [(bt, bp) for _bf, _w, bt, bp in BLIND_SPOTS.values()]
+    plans.append((CANARY[2], CANARY[3]))
+    groups = {}
+    for test, pkg in plans:
+        for repo, pkgdir in test_homes(test, pkg):
+            groups.setdefault((repo, pkgdir), set()).add(test)
+    failures = []
+    for (repo, pkgdir), tests in sorted(groups.items()):
+        if verbose:
+            print(f"🧪 基线：{workset.rel_to_repo(repo, ROOTS)} ./{pkgdir}/"
+                  f"（{len(tests)} 条目标测试，未变异）")
+        pattern = "^(" + "|".join(sorted(tests)) + ")$"
+        p = subprocess.run(["go", "test", "./" + pkgdir, "-run", pattern],
+                           cwd=repo, capture_output=True, text=True,
+                           env=test_env(repo))
+        if p.returncode == 0:
+            continue
+        for t in sorted(tests):
+            q = subprocess.run(["go", "test", "./" + pkgdir, "-run", "^" + t + "$"],
+                               cwd=repo, capture_output=True, text=True,
+                               env=test_env(repo))
+            if q.returncode != 0:
+                failures.append((workset.rel_to_repo(repo, ROOTS), pkgdir, t))
+    return failures
 
 
 def report_stale():
@@ -1421,6 +1560,14 @@ mut("答复不认没有凭据的 scheme", {f"{S}/redact.go": sub1(answer,
 # 全部原生接住（移除后钉测试仍绿，2026-11-06 实测）⇒ 它们不再是「守卫必须
 # 杀」的变异，而是「上游已接管」的边界。登记为预期绿：变红反而要复核（上游
 # 退化，或 kit 层在别的形状上还有牙齿）。kit 层的真退役是 kit#12。
+# ⚠️ 边界判词的**地板**（issue #41，2026-12-02）：这五条的「仍绿」按 kit
+# 自己的 go.mod 地板（guardx v0.23.4）校准。CI 的三仓工作集把 guardx 抬到
+# v0.28.0 后，kit 的 pkg/redact 守卫测试**未变异就红**（上游 v0.24–v0.28 的
+# over-mask：未引号值吃到行尾、凭证词可带后续段），「键名规则退回分隔符
+# 前缀」在那套地板下报「变红 ⇒ 复核登记」——其实是基线红，不是 kit 层长出
+# 了新牙。⇒ run_one 现在把本仓的家钉在 GOWORK=off，边界判词不再随外环境漂；
+# kit 的地板哪天真抬到 v0.28+，先修 pkg/redact 的契约（或改登记），基线自检
+# 会把这事当场红出来。
 _V019_BOUNDARY = [
     "普通键也不再遮蔽大写",
     "键名规则退回分隔符前缀",
@@ -1454,6 +1601,20 @@ def main():
     if run_one(name, files, test, pkg, True) != "red":
         print("❗ canary 没有变红 ⇒ overlay 没生效，后面每一条变异都会跑在**未变异的代码**上。")
         print("   （这一轮的数字不作数。）")
+        return 1
+    print()
+
+    # ⚠️ 第二道自检：基线（canary 证明 overlay 生效，基线证明地板没漂 ——
+    #    两道都过，数字才作数）。
+    failures = baseline_failures(verbose)
+    if failures:
+        print()
+        print("❗ 守卫测试在**未变异**时已经红了 ⇒ 这一轮的数字不作数：")
+        print("   变异的全部判词都建立在「基线绿」上 —— 基线红的地板下，")
+        print("   「变红」说明不了守卫立功，「仍绿」也说明不了守卫是假的。")
+        print("   这不是登记漂移，是校准地板漂了：先把地板与登记对齐，再扫。")
+        for repo, pkgdir, test in failures:
+            print(f"   - {repo} ./{pkgdir}/: {test}")
         return 1
     print()
 

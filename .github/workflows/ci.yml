@@ -212,11 +212,16 @@ jobs:
       #   源码的 overlay 变异根本到不了编译里（2026-11-06 实测：「词表」变异
       #   本地红、CI 绿，差异全在这）。job 必须自己把三仓接成工作区，变异
       #   才落在被编译的那份代码上。
+      # ⚠️ 这里的 go 行要与三仓 go.mod 的 go 行（1.27.0）**对齐**：落后于它
+      #   时工作区加载直接报错（`module . listed in go.work file requires
+      #   go >= 1.27.0, but go.work lists go 1.26.0`）——#41 第二轮 CI 实测：
+      #   此前这行被 `go work sync` 悄悄修好（sync 会重写 go.mod 地板，正是
+      #   本 PR 撤掉它的原因），撤掉之后必须自己写对。
       - name: Wire the workset (go.work)
         if: steps.filter.outputs.run == 'true'
         run: |
           cat > go.work <<'EOF'
-          go 1.26.0
+          go 1.27.0
 
           use (
             ./kit
@@ -230,9 +235,18 @@ jobs:
         # 每条都在自己的仓里下：裸的 go mod download 在工作区根目录跑会
         # 报「no modules specified」——mutations job 从引入起就带这个坑，
         # 路径过滤把它藏到了现在（2026-11-06 首次真跑才炸出来）。
+        # ⚠️ **不能跑 `go work sync`**（#41 第一轮 CI 实测）：sync 把工作区
+        #   build list 写回每个仓的 go.mod —— kit 的 checkout 地板被抬到
+        #   服务仓的版本（guardx v0.23.4 → v0.28.0），而 mutate-audit 把
+        #   kit 的家钉在 GOWORK=off（kit 的 go.mod 地板，登记的校准基准）。
+        #   sync 之后那套校准就不存在了（基线自检当场红出来）。go.work.sum
+        #   也不需要：工作区模式从各仓自己的 go.sum 取校验和（实测）。
+        # ⚠️ kit 的**两套地板**都要进缓存（#41）：工作区接线的下载按 MVS 只
+        #   取服务仓抬高的版本；kit 自己地板的那一套（GOWORK=off）不在其中，
+        #   缺了它扫描会在 GOPROXY=off 下集体编译失败，红得毫无意义。
         run: |
-          go work sync
           (cd kit && go mod download)
+          (cd kit && GOWORK=off go mod download)
           (cd jumpserver-mgmt && go mod download)
           (cd jumpserver-exec && go mod download)
 
