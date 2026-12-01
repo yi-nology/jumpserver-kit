@@ -212,11 +212,16 @@ jobs:
       #   源码的 overlay 变异根本到不了编译里（2026-11-06 实测：「词表」变异
       #   本地红、CI 绿，差异全在这）。job 必须自己把三仓接成工作区，变异
       #   才落在被编译的那份代码上。
+      # ⚠️ 这里的 go 行要与三仓 go.mod 的 go 行（1.27.0）**对齐**：落后于它
+      #   时工作区加载直接报错（`module . listed in go.work file requires
+      #   go >= 1.27.0, but go.work lists go 1.26.0`）——#41 第二轮 CI 实测：
+      #   此前这行被 `go work sync` 悄悄修好（sync 会重写 go.mod 地板，正是
+      #   本 PR 撤掉它的原因），撤掉之后必须自己写对。
       - name: Wire the workset (go.work)
         if: steps.filter.outputs.run == 'true'
         run: |
           cat > go.work <<'EOF'
-          go 1.26.0
+          go 1.27.0
 
           use (
             ./kit
