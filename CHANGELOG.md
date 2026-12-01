@@ -27,7 +27,9 @@
   并新增第二道自检：全部目标测试**未变异**先跑一遍基线，有红当场点名退出
   （「地板漂了」报自己的红，不混进「守卫是假的」）。CI 的 Download 步骤补
   `GOWORK=off go mod download`（kit 地板的模块也要进缓存，否则扫描在
-  GOPROXY=off 下集体编译失败）。
+  GOPROXY=off 下集体编译失败），并**撤掉 `go work sync`**：sync 把工作区
+  build list 写回每个仓的 go.mod，kit 的 checkout 地板被抬到服务仓的版本
+  （v0.23.4 → v0.28.0）——第一轮 CI 实测基线自检当场红出来的，就是它。
 
 ## [0.14.0] - 2026-11-29
 ### 变更
