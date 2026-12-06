@@ -16,8 +16,8 @@ package render
 
 import (
 	"fmt"
-	"github.com/oekit/pkg/slicex"
 	"reflect"
+	"slices"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -163,7 +163,7 @@ func isObject(s *jsonschema.Schema) bool {
 	if s.Type == "object" {
 		return true
 	}
-	if slicex.Contains(s.Types, "object") {
+	if slices.Contains(s.Types, "object") {
 		return true
 	}
 	return len(s.Properties) > 0

@@ -6,10 +6,29 @@
 ## [Unreleased]
 
 ### 变更
+- **oekit 依赖矩阵升级到当前 BOM**（v0.12.13）：pkg v0.71.0 / concurrency
+  v0.43.2 / logx v0.15.0 / core v0.22.0 / bootstrap v0.9.1 / kitex v0.11.1 /
+  metrics v0.4.3。随车吃掉的行为修复包括：concurrency 的 Retry-After 建议值
+  不再叠客户端抖动（`DelayHint` 封顶直返）、logx 渲染面脱敏组链双匹配、
+  bootstrap 关停错误上抛与生命周期相位化、kitex 的关停看门狗与错误脱敏。
+- **pkg v0.70/0.71 的破坏性移除已迁移**：`slicex.Contains` 改
+  `slices.Contains`（stdlib 同形）。本仓没有 `slicex.Index/Chunk` 或
+  `contextx.ValueOnlyFrom` 的调用。
 
 ### 新增
+- **留痕文件升级为 append-only 哈希链**：每行新增 `prev_hash`/`hash`
+  （SHA-256，canonical 形式为清空 `hash` 后的 Entry JSON），写侧在锁内推进
+  链尾，轮转/文件被清理重建时从创世锚重新起链。新增 `VerifyFile` /
+  `VerifyDir` / `ChainCheck`：篡改、删行、插行与混排都会指出首个断点；
+  旧的无链文件报 `Unchained`（不是坏链，升级不应报假警）。
+- **`--doctor` 的 audit_trail 检查会验链**：断链报 `fail` /
+  `broken-chain` 并给出文件与行号；读取按「最新文件优先、64 MiB 预算」
+  限界，跳过的文件在 detail 里如实说明。
 
 ### 修复
+- 留痕写入的链尾只在整行写成功后才推进：部分写/写失败留下的半行不会让
+  下一行指向一个文件里不存在的哈希。轮转出的新文件与重建的文件各自从
+  创世锚起链，归档代保持自己的完整链。
 
 - **mutate-audit 在 CI 三仓工作集下 4 条变异假存活**（#41）：扫描的每条判词
   依赖「哪个家编译哪份代码、吃哪套地板」，而这两件事原来都继承外面的环境 ——

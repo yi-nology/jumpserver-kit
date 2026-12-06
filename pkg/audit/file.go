@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"github.com/oekit/logx"
+	"github.com/oekit/pkg/auditchain"
 
 	"github.com/yi-nology/jumpserver-kit/pkg/fspath"
 	"github.com/yi-nology/jumpserver-kit/pkg/reg"
@@ -164,6 +165,36 @@ type Entry struct {
 	// never replayed. It is absent when nobody said, which is not the
 	// same as "it did not get there".
 	Delivery string `json:"delivery,omitempty"`
+	// PrevHash and Hash are the line's place in the file's append-only
+	// hash chain.
+	//
+	// The trail is evidence. A file that can be edited — a line deleted,
+	// an argument rewritten — is evidence that answers a question with
+	// whatever was last written over it. The chain makes an edit leave a
+	// mark: every line names the hash of the line before it, and its own
+	// hash covers every field (including PrevHash), so changing or
+	// removing one line breaks every line after it.
+	//
+	// ⚠️ The canonical form is the JSON encoding of this Entry with Hash
+	// cleared (see chainDigest). Columns added later MUST be
+	// `omitempty`: a zero-valued omitted field leaves the old encoding
+	// byte-for-byte the same, so lines written by an older process still
+	// verify. A column that is always encoded would change the
+	// canonical form of every line ever written — bump the chain schema
+	// instead of doing that quietly.
+	//
+	// ⚠️ PrevHash is absent on lines written before the chain existed
+	// (their Hash is absent too). VerifyFile treats a wholly unchained
+	// file as "nothing to verify", not as a broken chain.
+	PrevHash string `json:"prev_hash,omitempty"`
+	// Hash is the SHA-256 of this line's canonical form.
+	//
+	// ⚠️ It is a chain, not a signature: someone who can rewrite the
+	// whole file can recompute the whole chain. It detects edits by
+	// anyone who could not rewrite every line, which is the threat a
+	// local 0600 trail actually faces. Append-only storage or shipping
+	// the trail off-host is what defends against a full rewrite.
+	Hash string `json:"hash,omitempty"`
 }
 
 // Stage is one step of the gate's reasoning.
@@ -235,6 +266,17 @@ type trailFile struct {
 	// rotation is the one thing that has to be exercised end to end, and a
 	// test that had to write 32 MiB to reach it would not be run.
 	max int64
+	// lastHash is the hash of the last line WRITTEN to the current file.
+	//
+	// ⚠️ It advances only after a full write. A line that failed half way
+	// is not in the chain, and the next line must point at the last line
+	// that actually made it — otherwise the chain would claim continuity
+	// over a line the file does not carry.
+	//
+	// It resets to the empty string (meaning genesis) when a new file
+	// starts: on rotation, and when the pruner removed the file and the
+	// writer had to recreate it. Each file is its own chain.
+	lastHash string
 }
 
 // FileName is the name of a trail file.
@@ -483,12 +525,6 @@ func (t *trailFile) write(rec reg.Record) {
 	if t == nil {
 		return
 	}
-	line, err := json.Marshal(entryOf(rec))
-	if err != nil {
-		logx.Error("an audit trail line could not be encoded", "err", err)
-		return
-	}
-	line = append(line, '\n')
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.opened {
@@ -523,6 +559,34 @@ func (t *trailFile) write(rec reg.Record) {
 		// the file trail stops there.
 		return
 	}
+	// encode stamps the line with the hash of the last line in the file
+	// and its own digest.
+	//
+	// ⚠️ It is called AGAIN after a rotation: the new file starts a new
+	// chain, so the line that opens it must point at the genesis anchor,
+	// not at the last line of the archived generation.
+	e := entryOf(rec)
+	encode := func() ([]byte, string, error) {
+		e.PrevHash = t.lastHash
+		if e.PrevHash == "" {
+			e.PrevHash = auditchain.GenesisHash
+		}
+		digest, err := chainDigest(e)
+		if err != nil {
+			return nil, "", err
+		}
+		e.Hash = digest
+		line, err := json.Marshal(e)
+		if err != nil {
+			return nil, "", err
+		}
+		return append(line, '\n'), digest, nil
+	}
+	line, digest, err := encode()
+	if err != nil {
+		logx.Error("an audit trail line could not be encoded", "err", err)
+		return
+	}
 	// The file is rotated before it grows past its cap, so a long-lived
 	// process cannot fill the disk with its own trail.
 	//
@@ -534,14 +598,24 @@ func (t *trailFile) write(rec reg.Record) {
 		if !t.rotate() {
 			return
 		}
+		line, digest, err = encode()
+		if err != nil {
+			logx.Error("an audit trail line could not be encoded", "err", err)
+			return
+		}
 	}
 	if t.f == nil {
 		return
 	}
 	n, err := t.f.Write(line)
 	t.size += int64(n)
-	if err != nil {
-		logx.Error("an audit trail line could not be written", "err", err)
+	if err != nil || n != len(line) {
+		if err != nil {
+			logx.Error("an audit trail line could not be written", "err", err)
+		} else {
+			logx.Error("an audit trail line was only partially written",
+				"want", len(line), "got", n)
+		}
 		// ⚠️ A partial write leaves half a line in the file, and half a
 		// line has no newline in it — so the NEXT line is appended to it
 		// and the two of them become one unparseable line. Two lines lost
@@ -556,12 +630,18 @@ func (t *trailFile) write(rec reg.Record) {
 		// The newline may fail too — the disk is full. Then the glue
 		// happens anyway, and the only thing left is the log line, which
 		// says the write failed.
+		//
+		// ⚠️ lastHash is NOT advanced: the line is not in the file, so
+		// the next line must point at the last line that made it. A chain
+		// that jumped over a missing line would report itself healthy.
 		if n > 0 {
 			if _, e := t.f.Write([]byte{'\n'}); e == nil {
 				t.size++
 			}
 		}
+		return
 	}
+	t.lastHash = digest
 }
 
 // rotate moves the current file aside and starts a new one.
@@ -598,6 +678,10 @@ func (t *trailFile) rotate() bool {
 	}
 	t.f = f
 	t.size = 0
+	// A new file is a new chain: the first line in it points at the
+	// genesis anchor, not at the last line of the archived generation.
+	// (The archived file keeps its own complete chain.)
+	t.lastHash = ""
 	return true
 }
 
@@ -622,6 +706,9 @@ func (t *trailFile) reopenIfGone() {
 	_ = t.f.Close()
 	t.f = f
 	t.size = fileSize(f)
+	// The old file is GONE: its chain went with it. The recreated file
+	// starts a new one, so the next line must point at genesis.
+	t.lastHash = ""
 }
 
 // fileSize is how much the file holds, or zero when it cannot be told.

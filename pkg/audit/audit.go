@@ -95,6 +95,13 @@ type Options struct {
 // DO something? A call the gate stopped and a call the tool refused are both
 // "did not happen", and the second one is invisible in the gate's own stages
 // — the gate let it through, the tool did not.
+// ⚠️ WithService, not NewAuditLogger: the trail writes to the logger the
+// SERVICE configured (its handler owns the format and the destination).
+// NewAuditLogger would create a logger of its own, and its default
+// destination is stdout — which, for a stdio MCP server, is the JSON-RPC
+// stream. A single log line there corrupts the protocol. The level lock
+// NewAuditLogger buys is not worth that; the FILE trail is the durable
+// half anyway.
 func Trail(opts Options) func(reg.Record) {
 	log := logx.WithService(opts.Service)
 	file := openTrail(opts)

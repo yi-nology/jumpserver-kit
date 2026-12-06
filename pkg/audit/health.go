@@ -50,6 +50,9 @@ const (
 	// ReasonOverCap means a file is over the cap: the rotation failed and
 	// the file trail stopped there.
 	ReasonOverCap Reason = "over-cap"
+	// ReasonBrokenChain means a trail line does not match the hash chain:
+	// the file was edited, truncated or reordered after it was written.
+	ReasonBrokenChain Reason = "broken-chain"
 )
 
 // writableProbe checks that the trail directory accepts a file.
@@ -131,6 +134,9 @@ func Advice(reason Reason) string {
 	case ReasonOverCap:
 		return "the trail is not keeping up: check the free space on that filesystem — a file over " +
 			"the cap means the rotation failed, and the file trail stopped there"
+	case ReasonBrokenChain:
+		return "preserve the trail file and investigate: a line does not match its hash chain, " +
+			"which means the file was edited, truncated or reordered after it was written"
 	default:
 		return ""
 	}
@@ -197,13 +203,47 @@ func CheckTrail(dir string) (jms.Status, Reason, string) {
 				"stopped there (the log line still carries every call)",
 			len(over), dir, MaxTrailBytes)
 	default:
+		// ⚠️ A trail that was EDITED is not a healthy trail. The chain is
+		// the only thing that can tell, and a doctor that checks the
+		// directory's shape but not its contents reports "ok" over a file
+		// somebody rewrote.
+		checks, skipped, err := verifyTrailDirBounded(dir, verifyBudget)
+		switch {
+		case err != nil:
+			return jms.Status_warn, ReasonUnreadable, fmt.Sprintf(
+				"the trail directory %s could not be verified: %v", dir, err)
+		case len(checks) > 0:
+			for _, check := range checks {
+				if check.OK {
+					continue
+				}
+				return jms.Status_fail, ReasonBrokenChain, fmt.Sprintf(
+					"the trail file %s breaks at line %d: %s — the file was edited, truncated "+
+						"or reordered after it was written; preserve it and investigate",
+					check.File, check.FirstBrokenLine, check.Reason)
+			}
+		}
 		// ⚠️ The SIZE of the directory is reported too: the trail is one
 		// file per process, so the directory grows with the number of
 		// restarts — and every query that scans it pays for the whole
 		// history. An operator who sees 400 files should know why.
 		files, oldest := trailDirShape(dir)
-		return jms.Status_ok, ReasonNone, fmt.Sprintf(
+		detail := fmt.Sprintf(
 			"%s (one JSONL file per process; read it with the jmsx_audit_query tool): %s",
 			dir, files) + oldest
+		verified := 0
+		for _, check := range checks {
+			if check.Chained > 0 {
+				verified++
+			}
+		}
+		if verified > 0 {
+			detail += fmt.Sprintf("; the hash chain holds for %d file(s)", verified)
+		}
+		if skipped > 0 {
+			detail += fmt.Sprintf("; %d file(s) were not verified (read budget %d bytes)",
+				skipped, verifyBudget)
+		}
+		return jms.Status_ok, ReasonNone, detail
 	}
 }
