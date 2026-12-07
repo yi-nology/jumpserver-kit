@@ -10,6 +10,9 @@
 ### 新增
 
 ### 修复
+
+## [0.15.1] - 2026-12-07
+### 修复
 - **审计留痕的哈希链修复批**（独立审阅发现）：
   - `reopenIfGone` 在 `t.f` 为 nil（首次打开失败 / 轮转重开失败）时不再对 nil
     接口调 `Close` —— 该 panic 发生在门禁的 `onRecord` defer 里，没有 recover。
@@ -28,7 +31,6 @@
     的文件留痕说 ok。标记随 trail 文件一起按保留期清理。
   - `audit_trail` 的 broken-chain detail 不再重复 advice 里的
     「preserve/investigate」文案。
-
 ## [0.15.0] - 2026-12-07
 ### 变更
 - **oekit 依赖矩阵升级到当前 BOM**（v0.12.13）：pkg v0.71.0 / concurrency
