@@ -406,6 +406,7 @@ mut("轮转前先删归档代", {f"{A}/file.go": file.replace(
 mut("轮转失败继续写", {f"{A}/file.go": file.replace(
     """		logx.Error("the audit trail file could not be rotated; the file trail stops here",
 			"path", t.path, "err", err)
+		t.markStopped("rename failed: " + err.Error())
 		return false""",
     """		logx.Error("the audit trail file could not be rotated", "path", t.path, "err", err)
 		if f, err2 := openAppend(t.path); err2 == nil {
@@ -786,7 +787,7 @@ mut("兜底只用在 args 列", {f"{A}/audit.go": audit.replace(
 
 # ⚠️ 名字过滤没了 ⇒ 清理会删掉**不是我们的**文件（操作员自己的笔记、.bak）。
 mut("名字过滤失效", {f"{A}/file.go": file.replace(
-    "		if !trailFileName.MatchString(base) {\n\t\t\tcontinue\n\t\t}", "")},
+    "		if !trailFileName.MatchString(base) && !isMarker {\n\t\t\tcontinue\n\t\t}", "")},
     "TestTheOldTrailFilesArePruned", "./pkg/audit/")
 
 mut("词表漏掉 authorization", {f"{R}/redact.go": redact.replace(
