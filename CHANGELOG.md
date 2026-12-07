@@ -10,6 +10,24 @@
 ### 新增
 
 ### 修复
+- **审计留痕的哈希链修复批**（独立审阅发现）：
+  - `reopenIfGone` 在 `t.f` 为 nil（首次打开失败 / 轮转重开失败）时不再对 nil
+    接口调 `Close` —— 该 panic 发生在门禁的 `onRecord` defer 里，没有 recover。
+  - 写/算 hash 前把 Entry 的所有字符串归一为合法 UTF-8：`encoding/json` 对
+    **非法字节**的编码形态不是跨 Go 版本稳定契约（`\ufffd` 转义 vs 原始
+    U+FFFD 字节），行哈希不能跟着编码器漂。回归用例断言落盘文件本身是合法
+    UTF-8，且非法字节的行仍能验链。
+  - `VerifyFile` 对末行半写的豁免加上 `halfWrittenGrace`：文件安静超过宽限期
+    仍解析不出最后一行 ⇒ 那是死进程/截断留下的半行，报断点；只有活文件才
+    把半行当「正在写」。
+  - `CheckTrail` 先报**已经发现的** broken-chain，再报目录不可读：不能因为
+    后面一个文件读不了，把前面已经看到的篡改降级成 unreadable。
+  - 轮转失败时在文件旁写 `.stopped` 标记（0600），`--doctor` 的 `audit_trail`
+    据此报 `warn` / `stopped`。此前 writer 在触界前就停写，文件永远不超过
+    cap，`OverCap` 的 `>` 比较永远看不到这次失败 —— doctor 会对一个已经停掉
+    的文件留痕说 ok。标记随 trail 文件一起按保留期清理。
+  - `audit_trail` 的 broken-chain detail 不再重复 advice 里的
+    「preserve/investigate」文案。
 
 ## [0.15.0] - 2026-12-07
 ### 变更

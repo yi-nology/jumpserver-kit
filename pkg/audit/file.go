@@ -62,9 +62,11 @@ const MaxTrailBytes = 32 << 20 // 32 MiB
 
 // OverCap reports the trail files that are over the size cap.
 //
-// A file over the cap means the rotation did NOT happen — and the writer
-// stops the file trail when it cannot rotate. So this is how the doctor
-// says out loud what the log line said once: the file trail stopped there.
+// ⚠️ A file over the cap is the shape a rotation failure used to leave
+// (the writer kept appending). The current writer stops BEFORE the file
+// passes the cap and leaves a `.stopped` marker instead, so this check
+// cannot see a current failure — CheckTrail's stoppedMarkers does. It stays
+// for files written before the marker existed.
 func OverCap(dir string) ([]string, error) {
 	paths, err := filepath.Glob(filepath.Join(fspath.ExpandHome(dir), trailGlob))
 	if err != nil {
@@ -291,6 +293,13 @@ func FileName() string {
 		time.Now().Format("20060102"), os.Getpid(), randomSuffix())
 }
 
+// trailStoppedSuffix is appended to the file name when its rotation failed.
+//
+// The name shape is pinned in read.go (trailStoppedName); the writer and
+// the doctor must agree on it, so the suffix lives here and the regex uses
+// the same literal.
+const trailStoppedSuffix = ".stopped"
+
 // openTrail opens this process's trail file.
 //
 // It returns nil when there is no directory to write to — which is what
@@ -355,7 +364,8 @@ func pruneTrail(dir string, retentionDays int, alive func(int) AliveState) {
 	var firstErr error
 	for _, p := range paths {
 		base := filepath.Base(p)
-		if !trailFileName.MatchString(base) {
+		isMarker := trailStoppedName.MatchString(base)
+		if !trailFileName.MatchString(base) && !isMarker {
 			continue
 		}
 		info, err := os.Stat(p)
@@ -390,6 +400,17 @@ func pruneTrail(dir string, retentionDays int, alive func(int) AliveState) {
 			continue
 		}
 		switch {
+		case isMarker:
+			// A marker is the evidence that a file trail stopped; it is
+			// kept under the same retention as the trail files. It is
+			// never an "empty file" (that rule is about facts of
+			// nothing, and a marker is a fact).
+			if retentionDays <= 0 {
+				continue
+			}
+			if age < retentionWindow(retentionDays) {
+				continue
+			}
 		case info.Size() == 0:
 			// An empty file is a fact about nothing — but only once it is
 			// old enough that no live process still holds it open.
@@ -566,6 +587,9 @@ func (t *trailFile) write(rec reg.Record) {
 	// chain, so the line that opens it must point at the genesis anchor,
 	// not at the last line of the archived generation.
 	e := entryOf(rec)
+	// The line and its hash must see the same bytes. Normalizing HERE (not
+	// only inside chainDigest) makes the file carry the valid form too.
+	normalizeEntry(&e)
 	encode := func() ([]byte, string, error) {
 		e.PrevHash = t.lastHash
 		if e.PrevHash == "" {
@@ -663,17 +687,21 @@ func (t *trailFile) write(rec reg.Record) {
 // bounded, keeps every line already written, and leaves the LOG line as
 // the record for the rest of the process's life.
 func (t *trailFile) rotate() bool {
-	_ = t.f.Close()
+	if t.f != nil {
+		_ = t.f.Close()
+	}
 	t.f = nil
 	if err := os.Rename(t.path, t.path+".1"); err != nil {
 		logx.Error("the audit trail file could not be rotated; the file trail stops here",
 			"path", t.path, "err", err)
+		t.markStopped("rename failed: " + err.Error())
 		return false
 	}
 	f, err := os.OpenFile(t.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		logx.Error("the audit trail file could not be reopened; the file trail is off",
 			"path", t.path, "err", err)
+		t.markStopped("reopen failed: " + err.Error())
 		return false
 	}
 	t.f = f
@@ -683,6 +711,32 @@ func (t *trailFile) rotate() bool {
 	// (The archived file keeps its own complete chain.)
 	t.lastHash = ""
 	return true
+}
+
+// markStopped leaves a marker next to the file when its rotation failed.
+//
+// ⚠️ The writer stops BEFORE the file grows past the cap, so the file is
+// never over MaxTrailBytes — OverCap's "> MaxTrailBytes" comparison can
+// never see this failure. The marker is what the doctor reads; without it,
+// --doctor would report "ok" over a file trail that has stopped.
+//
+// The marker is best-effort: if it cannot be written either, the log line
+// is still the record (and the doctor cannot see that one).
+func (t *trailFile) markStopped(reason string) {
+	line, err := json.Marshal(map[string]any{
+		"ts":     time.Now().Format(time.RFC3339Nano),
+		"path":   t.path,
+		"reason": reason,
+	})
+	if err != nil {
+		logx.Error("the audit trail stop marker could not be encoded", "err", err)
+		return
+	}
+	marker := t.path + trailStoppedSuffix
+	if err := os.WriteFile(marker, append(line, '\n'), 0o600); err != nil {
+		logx.Error("the audit trail stop marker could not be written",
+			"path", marker, "err", err)
+	}
 }
 
 // reopenIfGone makes sure the file this process writes to still exists.
@@ -703,7 +757,14 @@ func (t *trailFile) reopenIfGone() {
 		t.opened = true
 		return
 	}
-	_ = t.f.Close()
+	// ⚠️ t.f is nil after a failed FIRST open or a failed rotation reopen.
+	// Calling Close on a nil interface panics, and this runs inside the
+	// gate's onRecord defer — where a panic takes down the call (and there
+	// is no recover above it). The reopen itself may have just succeeded,
+	// so the old handle is only closed when there is one.
+	if t.f != nil {
+		_ = t.f.Close()
+	}
 	t.f = f
 	t.size = fileSize(f)
 	// The old file is GONE: its chain went with it. The recreated file
@@ -713,11 +774,11 @@ func (t *trailFile) reopenIfGone() {
 
 // fileSize is how much the file holds, or zero when it cannot be told.
 //
-// ⚠️ Zero means "unknown" here, and the only caller is openTrail — where
-// the file was just created under a name that carries a random suffix, so
-// it is empty unless the random suffix collided with an earlier run. That
-// is the one case where "unknown" is the wrong answer, and it costs at
-// most one file's worth of the cap.
+// ⚠️ Zero means "unknown" (or an empty file) here. Its callers are the
+// first open, the reopen after the pruner removed the file, and the
+// accounting after a rotation; an empty file and an unreadable one cost at
+// most one file's worth of the cap, and the next write corrects the
+// running total anyway.
 func fileSize(f trailWriter) int64 {
 	info, err := f.Stat()
 	if err != nil {

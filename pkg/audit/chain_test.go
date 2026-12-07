@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/oagentkit/guardx/invoke"
 	"github.com/oekit/pkg/auditchain"
@@ -320,11 +322,141 @@ func TestTheDoctorStaysInsideTheReadBudget(t *testing.T) {
 	dir := useTempTrail(t)
 	Trail(Options{Service: "jumpserver-exec", Dir: dir})(chainRecord("jmsx_exec"))
 
-	status, _, detail := CheckTrail(dir)
-	if status != jms.Status_ok {
-		t.Fatalf("a file over the read budget was reported as %s: %s", status, detail)
+	status, reason, detail := CheckTrail(dir)
+	if status != jms.Status_warn || reason != ReasonBudget {
+		t.Fatalf("a file over the read budget was reported as %s/%q, want warn/%q: %s",
+			status, reason, ReasonBudget, detail)
 	}
 	if !strings.Contains(detail, "not verified") {
 		t.Fatalf("the detail hides that the file was not read: %s", detail)
+	}
+}
+
+// A failed FIRST open (or a failed rotation reopen) leaves t.f nil. The
+// next write must be able to recover without calling Close on that nil.
+func TestReopenAfterAFailedOpenDoesNotPanic(t *testing.T) {
+	quiet(t)
+	dir := t.TempDir()
+	tr := &trailFile{
+		path:   filepath.Join(dir, "audit-20261207-123-aaaaaaaa.jsonl"),
+		max:    MaxTrailBytes,
+		opened: true,
+	}
+	tr.reopenIfGone()
+	if tr.f == nil {
+		t.Fatal("the file was not reopened")
+	}
+	if err := tr.f.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
+// A final line without a newline is a write in progress only while the
+// file is fresh. A file quiet for longer than the reader's grace belongs to
+// a dead process: its half line is a break, not an unfinished write.
+func TestAHalfWrittenLastLineIsForgivenOnlyWhileTheFileIsFresh(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit-20261207-123-bbbbbbbb.jsonl")
+	line := `{"ts":"2026-12-07T00:00:00+08:00","service":"jumpserver-exec","tool":"jmsx_exec","allowed":true}`
+	writeTrailLines(t, path, []string{line})
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := f.WriteString(`{"ts":"2026-12-07T00:00:01+08:00"`); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	check, err := VerifyFile(path)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if !check.OK {
+		t.Fatalf("a fresh half line was reported as a break: line %d: %s",
+			check.FirstBrokenLine, check.Reason)
+	}
+
+	old := time.Now().Add(-2 * halfWrittenGrace)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	check, err = VerifyFile(path)
+	if err != nil {
+		t.Fatalf("verify stale: %v", err)
+	}
+	if check.OK {
+		t.Fatal("a stale half line was forgiven forever")
+	}
+	if check.FirstBrokenLine != 2 || check.Reason != "line is not valid JSON" {
+		t.Fatalf("the break is line %d %q, want line 2 %q",
+			check.FirstBrokenLine, check.Reason, "line is not valid JSON")
+	}
+}
+
+// A failed rotation stops the writer BEFORE the file passes the cap, so the
+// size check cannot see it. The marker is the doctor's only signal.
+func TestAFailedRotationLeavesAMarkerTheDoctorSees(t *testing.T) {
+	quiet(t)
+	dir := useTempTrail(t)
+	tr := &trailFile{path: filepath.Join(dir, "audit-20261207-123-cccccccc.jsonl")}
+	tr.markStopped("rename failed: disk full")
+
+	markers := stoppedMarkers(dir)
+	if len(markers) != 1 {
+		t.Fatalf("found %d stop markers, want 1", len(markers))
+	}
+	status, reason, detail := CheckTrail(dir)
+	if status != jms.Status_warn || reason != ReasonStopped {
+		t.Fatalf("the doctor says %s/%q, want warn/%q: %s", status, reason, ReasonStopped, detail)
+	}
+	if !strings.Contains(detail, "rotation failed") {
+		t.Fatalf("the detail does not say what happened: %s", detail)
+	}
+}
+
+// A marker ages out with the trail files: it is evidence, not a permanent
+// resident of the directory.
+func TestAnOldStopMarkerIsPrunedWithTheTrail(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit-20261207-123-dddddddd.jsonl")
+	tr := &trailFile{path: path}
+	tr.markStopped("rename failed: disk full")
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path+trailStoppedSuffix, old, old); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	pruneTrail(dir, 1, func(int) AliveState { return AliveDead })
+	if _, err := os.Stat(path + trailStoppedSuffix); !os.IsNotExist(err) {
+		t.Fatalf("the old stop marker was not pruned: %v", err)
+	}
+}
+
+// A trail whose text contains an ill-formed byte must still verify: the
+// writer normalizes to valid UTF-8 before it hashes and writes.
+func TestAnInvalidUTF8ErrorStillVerifies(t *testing.T) {
+	quiet(t)
+	dir := useTempTrail(t)
+	rec := chainRecord("jmsx_exec")
+	rec.ToolError = "boom " + string([]byte{0xff, 0xfe})
+	Trail(Options{Service: "jumpserver-exec", Dir: dir})(rec)
+
+	path := oneTrailFile(t, dir)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !utf8.Valid(raw) {
+		t.Fatal("the trail file carries an ill-formed byte: normalization did not reach the file")
+	}
+	check, err := VerifyFile(path)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if !check.OK {
+		t.Fatalf("a line with an invalid byte does not verify: line %d: %s",
+			check.FirstBrokenLine, check.Reason)
 	}
 }

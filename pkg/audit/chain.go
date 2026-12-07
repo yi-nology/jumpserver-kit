@@ -44,12 +44,47 @@ var verifyBudget int64 = 64 << 20
 // definition of what is hashed — a second definition would make every line
 // fail to verify after the first divergence.
 func chainDigest(e Entry) (string, error) {
+	normalizeEntry(&e)
 	e.Hash = ""
 	b, err := json.Marshal(e)
 	if err != nil {
 		return "", err
 	}
 	return auditchain.Hash(string(b)), nil
+}
+
+// normalizeEntry makes every string in the entry valid UTF-8.
+//
+// ⚠️ This is not cosmetic. encoding/json's treatment of an INVALID byte is
+// not a stable contract across Go versions: some encode it as the six-byte
+// `\ufffd` escape, others as the raw U+FFFD bytes. A hash computed over one
+// form does not verify against the other — and a trail outlives the binary
+// that wrote it, so the canonical form must not depend on which form the
+// encoder chose. Valid UTF-8 has one form, so it is the one we write.
+func normalizeEntry(e *Entry) {
+	e.Ts = validUTF8(e.Ts)
+	e.Service = validUTF8(e.Service)
+	e.Tool = validUTF8(e.Tool)
+	e.Client = validUTF8(e.Client)
+	e.Args = validUTF8(e.Args)
+	e.Refused = validUTF8(e.Refused)
+	e.Error = validUTF8(e.Error)
+	e.Delivery = validUTF8(e.Delivery)
+	e.PrevHash = validUTF8(e.PrevHash)
+	e.Hash = validUTF8(e.Hash)
+	for i := range e.Stages {
+		e.Stages[i].Stage = validUTF8(e.Stages[i].Stage)
+		e.Stages[i].Reason = validUTF8(e.Stages[i].Reason)
+	}
+}
+
+// validUTF8 replaces every ill-formed byte with U+FFFD.
+//
+// The replacement is the one encoding/json itself uses for an invalid
+// byte, so this is what the line would have carried anyway — it just
+// carries it in a single, valid form.
+func validUTF8(s string) string {
+	return strings.ToValidUTF8(s, "\uFFFD")
 }
 
 // ChainCheck is what walking one trail file found.
@@ -81,14 +116,21 @@ type ChainCheck struct {
 // two writers or an edit.
 //
 // A final line that is not valid JSON and has no newline is treated as a
-// line still being written (the same rule the reader uses), not as a break.
+// line still being written **while the file is fresh** (the same grace the
+// reader uses). A file that has been quiet for longer than halfWrittenGrace
+// belongs to a dead process: its half line is a break, not a write in
+// progress, and it must not pass verification forever.
 func VerifyFile(path string) (ChainCheck, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return ChainCheck{File: path}, err
 	}
 	defer f.Close()
-	return verifyStream(path, f)
+	staleHalfLine := false
+	if info, err := f.Stat(); err == nil {
+		staleHalfLine = time.Since(info.ModTime()) > halfWrittenGrace
+	}
+	return verifyStream(path, f, staleHalfLine)
 }
 
 // VerifyDir walks every trail file in dir (including rotated generations).
@@ -161,7 +203,7 @@ func verifyTrailDirBounded(dir string, budget int64) ([]ChainCheck, int, error) 
 	return out, skipped, nil
 }
 
-func verifyStream(path string, src io.Reader) (ChainCheck, error) {
+func verifyStream(path string, src io.Reader, staleHalfLine bool) (ChainCheck, error) {
 	res := ChainCheck{File: path, OK: true}
 	r := bufio.NewReaderSize(src, maxTrailLine+1)
 	prevHash := ""
@@ -169,6 +211,9 @@ func verifyStream(path string, src io.Reader) (ChainCheck, error) {
 	lineNo := 0
 	for {
 		line, rerr := r.ReadSlice('\n')
+		// Count PHYSICAL lines: a blank line is still a line in the file,
+		// and a reported "line 7" must be the line sed -n '7p' shows.
+		lineNo++
 		if rerr == bufio.ErrBufferFull {
 			// A line longer than the verifier accepts cannot be hashed
 			// back. Skip the rest of it so the next line is still in
@@ -178,19 +223,20 @@ func verifyStream(path string, src io.Reader) (ChainCheck, error) {
 				_, rerr = r.ReadSlice('\n')
 			}
 			res.OK = false
-			res.FirstBrokenLine = lineNo + 1
+			res.FirstBrokenLine = lineNo
 			res.Reason = "line is too long to verify"
 			return res, nil
 		}
 		complete := rerr == nil
 		text := strings.TrimSpace(string(line))
 		if text != "" {
-			lineNo++
 			var e Entry
 			if json.Unmarshal([]byte(text), &e) != nil {
-				// The last line of a live file may be half written:
-				// no newline yet. It is unfinished, not broken.
-				if !complete && errors.Is(rerr, io.EOF) {
+				// The last line of a LIVE file may be half written: no
+				// newline yet. It is unfinished, not broken — but only
+				// while the file is fresh. A quiet file's half line is
+				// what a crash (or a truncation) leaves behind.
+				if !complete && errors.Is(rerr, io.EOF) && !staleHalfLine {
 					return res, nil
 				}
 				res.OK = false

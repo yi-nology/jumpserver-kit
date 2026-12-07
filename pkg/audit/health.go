@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -53,6 +54,12 @@ const (
 	// ReasonBrokenChain means a trail line does not match the hash chain:
 	// the file was edited, truncated or reordered after it was written.
 	ReasonBrokenChain Reason = "broken-chain"
+	// ReasonStopped means a trail file reported that its rotation failed,
+	// and the file trail stopped there.
+	ReasonStopped Reason = "stopped"
+	// ReasonBudget means the doctor's read budget ran out before every
+	// file was verified.
+	ReasonBudget Reason = "budget"
 )
 
 // writableProbe checks that the trail directory accepts a file.
@@ -107,6 +114,26 @@ func trailDirShape(dir string) (files, oldest string) {
 	return fmt.Sprintf("%d file(s)", n), oldest
 }
 
+// stoppedMarkers lists the files that report a failed rotation.
+//
+// ⚠️ The writer stops BEFORE the file grows past its cap, so OverCap's size
+// comparison can never see a stopped file trail. The marker is the only
+// on-disk evidence, and it is exactly the evidence the doctor needs.
+func stoppedMarkers(dir string) []string {
+	paths, err := filepath.Glob(filepath.Join(dir, trailGlob))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, path := range paths {
+		if trailStoppedName.MatchString(filepath.Base(path)) {
+			out = append(out, path)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Advice says what to do about a trail that is not healthy.
 //
 // ⚠️ It lives here, in the shared base, because the two doctors have to
@@ -137,6 +164,13 @@ func Advice(reason Reason) string {
 	case ReasonBrokenChain:
 		return "preserve the trail file and investigate: a line does not match its hash chain, " +
 			"which means the file was edited, truncated or reordered after it was written"
+	case ReasonStopped:
+		return "the file trail stopped because a rotation failed: check the free space and " +
+			"the permissions on that filesystem (the log line still carries every call)"
+	case ReasonBudget:
+		return "the trail directory is larger than the doctor's read budget: some files were " +
+			"not verified — inspect them with the jmsx_audit_query tool or verify them on a " +
+			"quieter directory"
 	default:
 		return ""
 	}
@@ -187,6 +221,14 @@ func CheckTrail(dir string) (jms.Status, Reason, string) {
 		return jms.Status_fail, ReasonUnreadable, fmt.Sprintf(
 			"the trail directory %s cannot be written to: %v", dir, err)
 	}
+	// ⚠️ A rotation that FAILED leaves a marker next to the file. The
+	// writer stopped before growing past the cap, so OverCap below cannot
+	// see it — the marker is the only evidence that the file trail ended.
+	if markers := stoppedMarkers(dir); len(markers) > 0 {
+		return jms.Status_warn, ReasonStopped, fmt.Sprintf(
+			"%d trail file(s) in %s report that rotation failed; the file trail stopped there: %s",
+			len(markers), dir, strings.Join(markers, ", "))
+	}
 	// ⚠️ An error from OverCap must NOT fall through to "ok": a check
 	// that cannot tell whether the trail is broken is not a passing check.
 	over, err := OverCap(dir)
@@ -194,10 +236,10 @@ func CheckTrail(dir string) (jms.Status, Reason, string) {
 	case err != nil:
 		return jms.Status_warn, ReasonUnreadable, fmt.Sprintf("the trail directory %s could not be checked: %v", dir, err)
 	case len(over) > 0:
-		// A file over the cap means the rotation did not happen, and the
-		// writer stops the file trail when it cannot rotate. That is
-		// worth saying out loud: the trail is still in the LOG from then
-		// on, but the FILE stops growing.
+		// A file over the cap is the shape a rotation failure used to
+		// leave (the writer kept appending). New writers stop at the cap
+		// and leave a marker (see stoppedMarkers); this branch stays for
+		// files written before that marker existed.
 		return jms.Status_warn, ReasonOverCap, fmt.Sprintf(
 			"%d trail file(s) in %s are over the %d cap: the rotation failed and the file trail "+
 				"stopped there (the log line still carries every call)",
@@ -208,20 +250,21 @@ func CheckTrail(dir string) (jms.Status, Reason, string) {
 		// directory's shape but not its contents reports "ok" over a file
 		// somebody rewrote.
 		checks, skipped, err := verifyTrailDirBounded(dir, verifyBudget)
-		switch {
-		case err != nil:
+		// ⚠️ A break ALREADY FOUND is reported before an I/O error: the
+		// file that could not be read may be the one after it, and
+		// "unreadable" would hide the tamper we did see.
+		for _, check := range checks {
+			if check.OK {
+				continue
+			}
+			return jms.Status_fail, ReasonBrokenChain, fmt.Sprintf(
+				"the trail file %s breaks at line %d: %s — the file was edited, truncated "+
+					"or reordered after it was written",
+				check.File, check.FirstBrokenLine, check.Reason)
+		}
+		if err != nil {
 			return jms.Status_warn, ReasonUnreadable, fmt.Sprintf(
 				"the trail directory %s could not be verified: %v", dir, err)
-		case len(checks) > 0:
-			for _, check := range checks {
-				if check.OK {
-					continue
-				}
-				return jms.Status_fail, ReasonBrokenChain, fmt.Sprintf(
-					"the trail file %s breaks at line %d: %s — the file was edited, truncated "+
-						"or reordered after it was written; preserve it and investigate",
-					check.File, check.FirstBrokenLine, check.Reason)
-			}
 		}
 		// ⚠️ The SIZE of the directory is reported too: the trail is one
 		// file per process, so the directory grows with the number of
@@ -243,6 +286,11 @@ func CheckTrail(dir string) (jms.Status, Reason, string) {
 		if skipped > 0 {
 			detail += fmt.Sprintf("; %d file(s) were not verified (read budget %d bytes)",
 				skipped, verifyBudget)
+			// ⚠️ "The files I did read are fine" is not "the trail is
+			// fine": the unread file is exactly the one that could have
+			// been edited, and a passing status over it is the false
+			// confidence this check exists to prevent.
+			return jms.Status_warn, ReasonBudget, detail
 		}
 		return jms.Status_ok, ReasonNone, detail
 	}

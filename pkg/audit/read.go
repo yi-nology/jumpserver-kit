@@ -127,6 +127,15 @@ const trailGlob = "audit-*.jsonl*"
 // the writer produces is a trail that has quietly gone blind.
 var trailFileName = regexp.MustCompile(`^audit-\d{8}-\d+-[0-9a-f]{8}\.jsonl(\.\d+)?$`)
 
+// trailStoppedName is the marker a trail file leaves when its rotation
+// failed: the file's own name with ".stopped" appended.
+//
+// ⚠️ It is NOT a trail file: the reader must not parse it as a line, and
+// the chain verifier must not walk it. It exists so the doctor can see a
+// stopped file trail — the writer stops BEFORE the file grows past the cap,
+// so OverCap's size check can never notice that the rotation failed.
+var trailStoppedName = regexp.MustCompile(`^audit-\d{8}-\d+-[0-9a-f]{8}\.jsonl\.stopped$`)
+
 // Read returns the trail's lines, newest first, and how many lines matched.
 //
 // The count is of everything that matched, not of what was returned: a

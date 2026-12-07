@@ -107,11 +107,10 @@ func TestTheSharedBaseDoesNotDependOnAService(t *testing.T) {
 
 // TestTheDependenciesArePinned 让依赖的接线保持同步。
 //
-// ⚠️ kit 没有恢复脚本（它的依赖由两个服务仓一起恢复）⇒ 恢复脚本那一条
-// 不跑，其余三条（go.sum 钉住、replace 不指向本机路径、module cache 里
-// 已经解包）照跑。
+// kit 也有恢复脚本：清单必须与 go.mod 逐版本一致，否则 module cache
+// 被清空时脚本会把错版本放回去、漏掉真依赖，而构建仍失败。
 func TestTheDependenciesArePinned(t *testing.T) {
-	arch.CheckDependencyPinning(t, kitRoot(t), "")
+	arch.CheckDependencyPinning(t, kitRoot(t), "script/restore-go-modcache.sh")
 }
 
 // TestTheCapabilityVocabulary 守住能力模型的词汇，以及它带来的门禁。
