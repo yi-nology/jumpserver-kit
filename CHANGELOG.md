@@ -6,6 +6,13 @@
 ## [Unreleased]
 
 ### 变更
+
+### 新增
+
+### 修复
+
+## [0.16.1] - 2026-12-09
+### 变更
 - **发版编排器 `script/release.py` 三处修正**（脚本层，零运行时影响）：
   - `--dry` 预演**不再真推**：原先 `push()` 直接调 subprocess（没走 `run()`），
     预演会把 main 推上远端、再因 tag 不存在报「src refspec … does not match any」
@@ -49,7 +56,6 @@
   - 另补记一条 v0.16.0 实际带来的行为变化（原文未记）：`eval "$X"`、
     `bash -c "$(cat …)"` 这类**动态载荷**因 bashguard 把动态词换成字面量
     `<dynamic>`、递归解析失败而落到「解析器拒绝」分支 ⇒ 由 MODIFY 变 DANGEROUS。
-
 ## [0.16.0] - 2026-12-09
 ### 变更
 - **oekit 地板抬到当前 latest**：`pkg` v0.71.0→v0.74.1、`concurrency`
