@@ -6,10 +6,41 @@
 ## [Unreleased]
 
 ### 变更
+- **`pkg/jmsapi.Str` 的注释更正**（零行为变化）：原注释写「`convert.AnyToStr` 把
+  缺席字段读成四个字符 `"<nil>"`」—— 上游自 oekit/pkg #295 起 `AnyToStr(nil)` 已
+  返回空串，那句话今天只在两类输入上成立：**未覆盖的 nil 指针类型**与**字段值恰为
+  字面量 `"<nil>"`**。`Str` 多做的两件事因此是**指针 deref**（非 nil 的 `*string`
+  会被渲染成地址）与 **`<nil>` 归一**。⚠️ 后者有一处窄语义变化：字段真实值恰为
+  字面量 `"<nil>"` 时会被读成空串（既有行为，本次未改）。
 
 ### 新增
+- **风险分类的已知缺口登记**（`pkg/risk`，本轮只登记、**不修**）：v0.16.0 把三条
+  「判定缺席」改成 fail closed，独立审阅点名下面这些形态仍免确认，需单独立单：
+  - 动态命令名：`$CMD -rf /`、`$(echo rm) -rf /`（bashguard 给的名字是空 ⇒ 不判）；
+  - 写设备的另外两条通道：`cp img /dev/sda`、`mv … /dev/sda`、`install … /dev/sda`
+    （入档的只有 dd / 重定向 / tee 三条）；
+  - 动态重定向目标：`> $DEV`（判 `UNKNOWN`，不要求确认）；
+  - 载荷藏在解释器里：`printf 'rm -rf /' | sh`、`perl -e 'system("rm -rf /")'`；
+  - 引号嵌套退化：`bash -c 'bash -c 'bash -c "rm -rf /x"''` 落 MODIFY —— 第 2 层起
+    内层文本带着引号被当成一个词，命令名不再是 `rm`（新旧版本一致，非本次引入）。
+  - 预存误判（两版共有）：`> /dev/stderr`、`> /dev/tty`、`> /dev/fd/2`、
+    `tee /dev/stderr`、`dd of=/dev/null` 判 DANGEROUS（豁免只认 `/dev/null` 与
+    `/dev/zero` 这两个名字）。
 
 ### 修复
+- **更正 v0.16.0 段的三处措辞**（代码与行为不变；均由实测得出）：
+  - 原文写「`session` 这些本仓故意不掩的键名会被掩掉」—— 实测 guardx v0.30.1 掩的是
+    `public_key` / `key_id` / `monkey` / `secret_type` / `secret_length` / `session_key`
+    （无引号数值还会把对象的闭括号一起吃掉 ⇒ JSON 被改坏），而 **`session` 与
+    `session_id` 不被掩**；布尔与 `null` 值仍不掩。
+  - 原文写「递归预算用尽（剥壳链 / `shell -c` / `eval` 嵌套过深）」—— 剥壳链不吃预算
+    （`judgeInvocation` 逐层剥，不走 `classify`），带引号的 `bash -c` 嵌套在第 2 层就
+    退化成 MODIFY；真正吃得到预算的是**不带引号的 `eval` 串接**（7 层起）：
+    `eval … eval ls` 由 MODIFY 变 DANGEROUS —— **良性命令也会要确认**，方向安全但要知道。
+  - 原文写「`pkg/redact` 10 红」—— 实测是 **9 红**（+ `pkg/audit` 2 红）。
+  - 另补记一条 v0.16.0 实际带来的行为变化（原文未记）：`eval "$X"`、
+    `bash -c "$(cat …)"` 这类**动态载荷**因 bashguard 把动态词换成字面量
+    `<dynamic>`、递归解析失败而落到「解析器拒绝」分支 ⇒ 由 MODIFY 变 DANGEROUS。
 
 ## [0.16.0] - 2026-12-09
 ### 变更

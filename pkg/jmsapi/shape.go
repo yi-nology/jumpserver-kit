@@ -213,10 +213,18 @@ func deref(v any) any {
 
 // Str reads a field as a string, and an absent field as "".
 //
-// convert.AnyToStr turns a missing field into the four characters "<nil>",
-// which is worse than nothing: it looks like a value, it survives the schema
-// check, and it reaches the model as a name that does not exist. A field
-// that is not there has to read as not there.
+// ⚠️ 上游 convert.AnyToStr 自 oekit/pkg #295 起对 nil 已经返回空串（此前渲染成
+// "<nil>"），所以「缺席字段读成四个字符」这句话今天只在两类输入上还成立：
+// **未覆盖的 nil 指针类型**（deref 只认 *string/*bool/*int32/*int/*int64/*float64）
+// 与**字段值本身就是字面量 "<nil>"**。本函数因此多做两件事：
+//
+//   - deref：把上面那六种指针读成值 —— AnyToStr 会把非 nil 指针渲染成地址
+//     （0x…），那是既不是值也不是缺席的第三种答案；
+//   - 归一：整串恰好是 "<nil>" 的结果一律读成 ""。
+//
+// ⚠️ 第二条有一处窄语义变化：字段真实值恰为字面量 "<nil>" 时会被读成 ""。
+// 留痕与答复的口径以本函数为准 —— 服务侧别再直调 convert.AnyToStr（两套读取
+// 口径并存，缺席的渲染方式就不一致）。
 func Str(v any) string {
 	s := convert.AnyToStr(deref(v))
 	if s == "<nil>" {
