@@ -6,6 +6,14 @@
 ## [Unreleased]
 
 ### 变更
+- **发版编排器 `script/release.py` 三处修正**（脚本层，零运行时影响）：
+  - `--dry` 预演**不再真推**：原先 `push()` 直接调 subprocess（没走 `run()`），
+    预演会把 main 推上远端、再因 tag 不存在报「src refspec … does not match any」
+    的假红 —— 一个把「推了一半」说成「预演失败」的结果；
+  - CHANGELOG 切段后的 `[Unreleased]` 模板**沿用原有小节标题**（原先写死
+    变更/新增/修复，发一次版就把 exec 的「### 已知缺口」悄悄删掉）；
+  - `TOOL_COUNT` 的 exec 钉值 18 → **19**（带 REST 凭据的实例；无凭据的
+    `jms-exec-1060` 仍是 18 —— `jmsx_inventory` 是条件工具）。
 - **`pkg/jmsapi.Str` 的注释更正**（零行为变化）：原注释写「`convert.AnyToStr` 把
   缺席字段读成四个字符 `"<nil>"`」—— 上游自 oekit/pkg #295 起 `AnyToStr(nil)` 已
   返回空串，那句话今天只在两类输入上成立：**未覆盖的 nil 指针类型**与**字段值恰为

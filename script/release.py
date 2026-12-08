@@ -73,7 +73,10 @@ MCP_JSON = os.path.expanduser("~/.minimax/mcp.json")
 MCP_SERVER_NAME = {"exec": "jms-exec", "mgmt": "jumpserver"}
 
 # 工具数钉值（policy 守卫的对外口径；改了工具就要来这里对齐）。
-TOOL_COUNT = {"exec": 18, "mgmt": 97}
+# ⚠️ exec 是 **19**（带 REST 凭据的实例，如 jms-exec）/ **18**（无 REST 凭据的
+#    实例，如 jms-exec-1060 —— jmsx_inventory 是条件工具）。发版链冒烟走的是
+#    mcp.json 里 `jms-exec` 那一块的 env（带凭据）⇒ 对得上的数是 19。
+TOOL_COUNT = {"exec": 19, "mgmt": 97}
 
 # 冒烟时 exec 的 dry_run 探针：必判 READ（危险分类回归的第一个信号）。
 SMOKE_PROBE = {"asset": "smoke-probe", "command": "df -h", "dry_run": True}
@@ -249,9 +252,16 @@ def cut_changelog(repo, version):
         kept.append(l)
         i += 1
     today = datetime.date.today().isoformat()
+    # 新的 [Unreleased] 模板沿用**原有的小节标题**（顺序与名字都照抄）：
+    # 写死「变更/新增/修复」三条会把仓里自己加的小节（exec 的「### 已知缺口」）
+    # 悄悄删掉 —— 发一次版，模板就少一节，而没人看得见。
+    headers = [l.strip()[4:].strip() for l in sect_lines
+               if re.fullmatch(r"###\s+\S+", l.strip())]
+    if not headers:
+        headers = ["变更", "新增", "修复"]
+    template = "## [Unreleased]\n\n" + "".join(f"### {h}\n\n" for h in headers)
     new_section = (
-        "## [Unreleased]\n\n"
-        "### 变更\n\n### 新增\n\n### 修复\n\n"
+        template
         + f"## [{version}] - {today}\n"
         + "\n".join(kept).strip("\n")
         + "\n"
@@ -264,6 +274,13 @@ def cut_changelog(repo, version):
 
 def push(repo, version):
     step("push main + tag（网络抖动是这个链的日常，包退避重试）")
+    if DRY:
+        # ⚠️ 这一步原先在 --dry 下也**真推**（它直接调 subprocess，没走 run()）：
+        #    预演会把 main 推上远端，而 tag 还不存在 ⇒ 报
+        #    「src refspec vX.Y.Z does not match any」—— 一个把「推了一半」说成
+        #    「预演失败」的假红。预演不许动远端。
+        print(f"  $ git push origin main v{version}  （--dry 不推）")
+        return
     attempt, last = 1, None
     while attempt <= 3:
         p = subprocess.run(
