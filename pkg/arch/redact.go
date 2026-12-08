@@ -30,6 +30,36 @@ import (
 	"github.com/yi-nology/jumpserver-kit/pkg/redact"
 )
 
+// payloadFields are scrubbed BY DESIGN — redact.Payloads replaces their
+// value with its SIZE — not because their name says "credential". The guard
+// is about the word list, so they are out of scope; and they must stay out,
+// or every put_file / delegation tool would be reported as a leak.
+var payloadFields = map[string]bool{
+	"content":        true,
+	"content_base64": true,
+	"body":           true,
+}
+
+// scrubberWouldMask asks the SCRUBBER, not a word list.
+//
+// ⚠️ 它曾经问的是 redact.IsCredentialKey —— 本仓自持的那份词表，而真正刷洗
+// 留痕的是上游 logredact 的形态规则（redact.Text → logredact.Redact）。两份
+// 词表只要漂开一次，守卫就绿着、而留痕已经不再记录那个参数：上游把 `keys?`
+// 收进词表那轮（guardx v0.24–v0.28），`public_key` / `key_id` 被掩，这道
+// 守卫一声不吭。
+//
+// 所以判据改成行为：把这个名字包成一份探针文档交给 redact.Scrub 跑一遍，看
+// 值还在不在。上游任何一层扩词表，这里都会红——而"留痕还会不会记录这个参数"
+// 本来就是这道守卫要回答的问题。
+func scrubberWouldMask(name string) bool {
+	if payloadFields[name] {
+		return false
+	}
+	const probe = "JMSPROBEVALUE"
+	out := redact.Scrub(`{"` + name + `":"` + probe + `"}`)
+	return !strings.Contains(out, probe)
+}
+
 // CheckCredentialParameters 用仓自己的参数表校住脱敏器的词表。
 //
 // ⚠️ known 是「本仓真的当成凭据的参数」——每个仓一份：
@@ -69,7 +99,7 @@ func CheckCredentialParameters(t *testing.T, root string, handlerDirs []string, 
 						continue
 					}
 					name := jsonTagName(field.Tag.Value)
-					if name == "" || !redact.IsCredentialKey(name) {
+					if name == "" || !scrubberWouldMask(name) {
 						continue
 					}
 					found[name] = append(found[name], Relative(root, path))

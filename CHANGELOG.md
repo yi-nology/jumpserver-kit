@@ -6,10 +6,49 @@
 ## [Unreleased]
 
 ### 变更
+- **oekit 地板抬到当前 latest**：`pkg` v0.71.0→v0.74.1、`concurrency`
+  v0.43.2→v0.44.1、`core` v0.22.0→v0.23.0、`kitex` v0.11.1→v0.11.2；
+  `script/restore-go-modcache.sh` 的钉死清单同步（`TestTheDependenciesArePinned`
+  盯着它）。本仓用到的上游导出面在区间内**只增不改**，零行为变化。
+- **`oagentkit/guardx` v0.23.4 与 `oagentkit/tools` v0.13.4 继续刻意钉住**
+  （不是忘了升）：tools 自 v0.14.0 起 `require guardx v0.24.0+`，**两者绑死**；
+  而 guardx v0.24–v0.30 的 logredact 把裸 `keys?` 收进凭据词表（#178），
+  `public_key` / `key_id` / `monkey` / `session` 这些本仓**故意不掩**的键名会被
+  掩掉。实测 v0.30.1：`pkg/redact` 10 红 + `pkg/audit` 2 红（`，&` 之后的文本
+  丢失、查询串其它参数被吃掉、JSON 被改坏）。要重新评估请在临时副本里做，
+  **别在同一轮既升级又改 `redact.go`**。
+- **凭据参数守卫改问脱敏器本身**（`pkg/arch`）：判据从 `redact.IsCredentialKey`
+  （本仓自持词表）换成行为探针——把参数名包成 `{"<name>":"JMSPROBEVALUE"}`
+  交给 `redact.Scrub`，看值还在不在。**变异验证**：把新守卫放到 guardx v0.30.1
+  的副本上，管理面的 `TestTheRepositorysOwnParametersAreNotMistakenForCredentials`
+  当场变红并点名 `public_key` / `key_id` / `secret_type` / `secret_length`；
+  旧判据在同样情况下**一声不吭**（它问的词表与真正刷洗留痕的那份不是同一份）。
+  载荷字段（`content` / `content_base64` / `body`）按设计被 `Payloads` 换成大小，
+  不算凭据，守卫不把它们算进来。
 
 ### 新增
 
 ### 修复
+- **判定缺席不再换一张免确认的通行证**（`pkg/risk`，安全）：`RequiresConfirmation`
+  只认 `DANGEROUS`，而三条「什么都没判出来」的路此前都归 `UNKNOWN` ⇒ **不带
+  confirm 就跑**。现在都 fail closed：
+  - **解析器拒绝**（语法错误）⇒ `DANGEROUS`。实测 `rm -rf /x; (`、`if then fi`、
+    `'unterminated` 此前全部免确认直跑；理由与「超长」那条一致——判定缺席本身
+    就是风险信号。
+  - **裸重定向写设备** ⇒ `DANGEROUS`。`> /dev/sda` 与 `cat img > /dev/sda`
+    是同一次写盘，后者一直被判危险，前者因为重定向判定排在这个早退分支**下面**
+    而溜过去。
+  - **递归预算用尽**（剥壳链 / `shell -c` / `eval` 嵌套过深）⇒ `DANGEROUS`：
+    看不穿的嵌套不能免确认。
+  - 解析得了但没有可判的调用（裸赋值 `FOO=bar`、空串）仍是 `UNKNOWN`——什么都没跑。
+  - 回归用例：`pkg/risk/failclosed_test.go`。
+- **文档漂移四处**（`AGENTS.md`）：依赖版本那一行写着一串过期版本号（pkg v0.31.0 /
+  network v0.6.1 …，而 `go.mod` 早已是另一套，且本仓根本没有 `network` 依赖）——
+  改成「以 `go.mod` 为事实」并写明 guardx/tools 钉住的理由；目录树漏了
+  `confload` / `rpcapi` / `faces` 三个包；引用了**不存在**的
+  `script/verify-mcp-launch.py`；`would_execute` 那句「上游还没有」已过期
+  （v0.23.4 的 `invoke.Outcome` 就有，本仓保留 `*bool` 是因为「没说」与「false」
+  是两件事）。
 - `mutate-audit.py` 的两条锚点随「轮转失败写 `.stopped` 标记」与
   `pruneTrail` 的 `.stopped` 识别更新（「轮转失败继续写」/「名字过滤失效」）；
   全套 97/97 被测试杀掉。⚠️ 这是脚本修复，v0.15.1 的 tag 树里还是旧锚点，

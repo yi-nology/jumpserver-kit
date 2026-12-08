@@ -129,7 +129,11 @@ func classify(cmd string, depth int) jms.CommandClass {
 		return jms.CommandClass_UNKNOWN
 	}
 	if depth > 6 {
-		return jms.CommandClass_UNKNOWN
+		// ⚠️ 预算用尽 ⇒ 这条命令被剥壳链 / shell -c / eval 包得太深，我们已经
+		// 看不穿它了。「判定缺席本身就是风险信号」——与下面「超长」那条同一个
+		// 理由：看不见的东西不能免确认放过去（旧行为归 UNKNOWN，而 UNKNOWN
+		// 不要求确认）。
+		return jms.CommandClass_DANGEROUS
 	}
 	// ⚠️ 超长 ⇒ DANGEROUS（2026-11-09 实测的填充绕过，dry_run 验证）：
 	// bashguard 对 >MaxCommandLen 的命令拒绝判定（AllCalls/Invocations 全空）
@@ -175,8 +179,27 @@ func classify(cmd string, depth int) jms.CommandClass {
 		}
 	}
 	if !judged && len(d.Invocations) == 0 {
-		// Nothing was parsed: the command is too long, uses a construct the
-		// parser refuses, or is empty. It is not proven safe.
+		// Nothing was parsed — and WHY matters:
+		//
+		//   - The parser REFUSES the text (a syntax error). We then know
+		//     nothing about what it would do, and "not proven safe" must not
+		//     buy a free pass — the same reasoning as the over-length gate
+		//     above. Measured: `rm -rf /x; (`, `if then fi` and
+		//     `'unterminated` all classified UNKNOWN and ran with no
+		//     confirmation asked.
+		//   - It parses, but there is no invocation to judge (a bare
+		//     assignment): nothing runs, so UNKNOWN stays right.
+		//   - It parses and the only thing in it is a redirect: `> /dev/sda`
+		//     writes the boot disk exactly like `cat img > /dev/sda`, which
+		//     the table catches — it used to sail past because the redirect
+		//     check sat BELOW this early return (measured).
+		f := parsed(cmd)
+		if f == nil {
+			return jms.CommandClass_DANGEROUS
+		}
+		if dangerousRedirect(f) {
+			return jms.CommandClass_DANGEROUS
+		}
 		return jms.CommandClass_UNKNOWN
 	}
 	for _, inv := range d.Invocations {

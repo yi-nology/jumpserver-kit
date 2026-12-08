@@ -126,6 +126,9 @@ kit/                          # 本仓：库，没有 cmd/
 │   ├── errs/                 # 失败分类
 │   ├── textx/                # 截断（rune 边界）
 │   ├── fspath/               # `~` 展开与路径处理
+│   ├── confload/             # 配置装载（env → 结构体，两面共用）
+│   ├── rpcapi/               # RPC 面（kitex/thrift）：注册表的第三张脸
+│   ├── faces/                # serve 生命周期（子命令变数据）
 │   ├── contractscan/         # 契约守卫的机械
 │   ├── arch/                 # 架构守卫的机械
 │   └── testsupport/          # 测试底座
@@ -215,9 +218,19 @@ import 注册表，反过来 import 就是环。
      `cmd/*/root.go` 都不再手写 `--help` / `--doctor` 的 workaround。
    ⇒ 要加新的 SSH/CLI 能力时**先问 oekit 有没有**，有就用；没有再在 oekit 里加，
      不要在任何一个仓里写第二份。
-7. **依赖地板跟 latest**（矩阵的 `versions.json` 是准）。当前 oekit 依赖
-   都在 latest：pkg v0.31.0 / network v0.6.1 / concurrency v0.23.0 / logx v0.8.0 /
-   core v0.12.1。
+7. **依赖地板跟 latest**（矩阵的 `versions.json` 是准），**但以 `go.mod` 为
+   事实**——这一条曾经写着一串过期版本号（pkg v0.31.0 / network v0.6.1 …），
+   而 `go.mod` 早已是另一套，下一个 agent 会据此以为「地板已经跟上了」。
+   当前：oekit 的 `pkg` / `concurrency` / `core` / `kitex` / `logx` /
+   `bootstrap` / `metrics` 跟 latest；**`oagentkit/guardx` v0.23.4 与
+   `oagentkit/tools` v0.13.4 是刻意钉住的**，不是忘了升：
+   - tools 从 v0.14.0 起就 `require guardx v0.24.0+` ⇒ **两者绑死，不能单独升**；
+   - guardx v0.24–v0.30 的 logredact 把裸 `keys?` 收进凭据词表（#178），
+     `public_key` / `key_id` / `monkey` / `session` 这些本仓**故意不掩**的
+     键名会被掩掉 ⇒ 留痕不再记录「注册/删了哪把公钥」；v0.30.1 实测还会打穿
+     本仓的 `pkg/redact`（10 红）与 `pkg/audit`（2 红）。详见 CHANGELOG 的两次「钉回」。
+   - ⚠️ 想重新评估：先在**临时副本**里抬 guardx，跑 `pkg/redact` + `pkg/audit`
+     + `script/mutate-audit.py`；**别在同一轮既升级又改 `redact.go`**。
 
 ⚠️ 改依赖版本要**手改 go.mod 的 require**（本仓不写 `replace`），
 并且 `go mod tidy` 不能跑（它要抓测试专用依赖，沙箱下拿不到）。
@@ -431,8 +444,9 @@ import 注册表，反过来 import 就是环。
 
    ⚠️ **本会话的工具目录是启动时缓存的**，新工具在本会话里调不到
    （`Unknown tool_name`）。想在重启前就真调，用 JSON-RPC 直接驱动已发布的二进制：
-   写 `initialize` → `tools/list` → `tools/call`，参考
-   `script/verify-mcp-launch.py` 的做法。**只编译过就汇报「已完成」是错的。**
+   写 `initialize` → `tools/list` → `tools/call`（stdio 管道里发三帧）。
+   ⚠️ 仓里**没有**现成的驱动器脚本——这一条曾经让人去找 `script/verify-mcp-launch.py`，
+   那个文件不存在。**只编译过就汇报「已完成」是错的。**
 
 8. **自检。** 两个二进制都有 `--doctor`（不依赖 MCP 会话，退出码 0/1/2，
    沿用 OEKIT `pkg/cli` 的约定；**`--help` 的退出码是 0** —— 问帮助不是错误
@@ -633,8 +647,12 @@ import 注册表，反过来 import 就是环。
   ⚠️ 本仓**不再留第二份判定表** —— 两份判定表会漂，而漂的那份决定留痕记什么。
   「演练不是拒绝」这条**读法**写在 `pkg/audit`（一处）：上游的 `Refused()` 对
   带 `blocked` 提示的演练也为真，审计要读成「没被拦下，只是没确认」。
-- ⚠️ `would_execute`（这次演练若真跑，会不会跑）**上游还没有**（oagentkit/guardx#39），
-  这一格暂时由本仓在链外带着（`reg.Record.WouldExecute`）。上游补上后即可收掉。
+- ⚠️ `would_execute`（这次演练若真跑，会不会跑）**上游早就有了**：
+  `invoke.Outcome.WouldExecute` 自 guardx v0.17.0 起就在（#39/#41），本仓钉的
+  v0.23.4 里也有（`invoke/outcome.go`）。本仓仍在链外带着 `reg.Record.WouldExecute`
+  不是因为上游没有，而是因为**语义更严**：上游是裸 `bool`，本仓是 `*bool` ——
+  「答复里没这一格」与「这一格是 false」是两件事（见 `pkg/render/outcome.go`）。
+  收编它要先把「没说」这一格保住，别直接换成裸 bool。
   ⚠️ 它的语义是「**这次**演练若真跑会不会跑」：差一次确认才动真格的命令，
   演练出来是 `false`（`blocked` 提示同时在答复里，但留痕故意不把演练记成拒绝）——
   别改成「若确认会不会跑」，那是另一个问题。
