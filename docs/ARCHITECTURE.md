@@ -11,7 +11,7 @@
 |---|---|---|---|
 | [`yi-nology/jumpserver-kit`](https://github.com/yi-nology/jumpserver-kit)（本仓） | `github.com/yi-nology/jumpserver-kit` | **共用底座**（库） | 无二进制（只有 Go 包） |
 | [`yi-nology/jumpserver-mgmt`](https://github.com/yi-nology/jumpserver-mgmt) | `github.com/yi-nology/jumpserver-mgmt` | **管理面** MCP 服务 | 二进制 `jumpserver-mgmt`（97 个工具） |
-| [`yi-nology/jumpserver-exec`](https://github.com/yi-nology/jumpserver-exec) | `github.com/yi-nology/jumpserver-exec` | **执行面** MCP 服务 | 二进制 `jumpserver-exec`（15 个工具） |
+| [`yi-nology/jumpserver-exec`](https://github.com/yi-nology/jumpserver-exec) | `github.com/yi-nology/jumpserver-exec` | **执行面** MCP 服务 | 二进制 `jumpserver-exec`（19 个工具） |
 
 ```
         ┌──────────────────────────┐
@@ -30,7 +30,7 @@
 │ 仓根 = 入口层        │  │ 仓根 = 入口层           │
 │ biz/               │  │ biz/                   │
 │ internal/          │  │ internal/              │
-│ 97 个工具           │  │ 15 个工具               │
+│ 97 个工具           │  │ 19 个工具               │
 └────────────────────┘  └────────────────────────┘
 ```
 

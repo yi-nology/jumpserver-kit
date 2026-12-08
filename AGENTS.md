@@ -17,7 +17,7 @@
 | 仓 | 是什么 | 干什么 | 工具数 |
 |---|---|---|---|
 | [`yi-nology/jumpserver-mgmt`](https://github.com/yi-nology/jumpserver-mgmt) | MCP server `jumpserver` | **管理面** — 改堡垒机自己的配置：资产/账号/权限/标签/命令过滤/用户 | 97 |
-| [`yi-nology/jumpserver-exec`](https://github.com/yi-nology/jumpserver-exec) | MCP server `jumpserver-exec` | **执行面** — 经堡垒机在**受管机器**上跑命令、传文件 | 15 |
+| [`yi-nology/jumpserver-exec`](https://github.com/yi-nology/jumpserver-exec) | MCP server `jumpserver-exec` | **执行面** — 经堡垒机在**受管机器**上跑命令、传文件 | 19 |
 | **`yi-nology/jumpserver-kit`（本仓）** | 共用底座（**库**） | 两个服务**共用**的东西：协议层（`pkg/jmsapi`）、门禁（`pkg/reg`）、结果整形与输出契约（`pkg/render`）、留痕（`pkg/audit`）、脱敏（`pkg/redact`）、风险分类（`pkg/risk`）、失败分类（`pkg/errs`）、契约守卫的机械（`pkg/contractscan`）、架构守卫的机械（`pkg/arch`）、共用词汇（`model/jms`）、**RPC 面**（`pkg/rpcapi` + `idl/jmsrpc` + `kitex_gen/jmsrpc`）、**serve 生命周期**（`pkg/faces`） | — |
 
 **依赖方向是单向的**：两个服务仓 `require github.com/yi-nology/jumpserver-kit`，
@@ -926,7 +926,7 @@ JumpServer 堡垒机 **admin 用户的 PrivateToken**（40 位十六进制，在
 | 单元测试 | `go test ./...` 必须全绿 |
 | 格式化 | `gofmt -l .` 无输出 |
 | 静态检查 | `go vet ./...` 无错 |
-| 工具数 | 管理面 **97**（`biz/router/policy_test.go` 钉住这个数）/ 执行面 **15**（无 REST 凭据时 **14** —— `internal/service/policy/policy_test.go` 钉住的是**名字集合**，`jmsx_inventory` 只在有 API client 时注册 ⇒ 集合里没有它） |
+| 工具数 | 管理面 **97**（`biz/router/policy_test.go` 钉住这个数）/ 执行面 **19**（无 REST 凭据时 **18** —— `internal/service/policy/policy_test.go` 钉住的是**名字集合**，`jmsx_inventory` 只在有 API client 时注册 ⇒ 集合里没有它） |
 | 目录一致 | 策略表与注册表必须一一对应（`policy_test.go` 会查） |
 | 契约 | 契约类型必须真被产出（三道 `contract_test.go`）；**答案本身必须是契约类型**（底座 `pkg/arch/answer.go` + 服务仓薄壳的 `TestTheAnswerTypesAreFoundMechanically`：不许手拼 map 的答案或行）；两个服务都不许退回自由 map（`render.Object` / `render.List` 已删除） |
 | 分层 | 共用底座不得依赖任何服务；两个服务不得互相 import；IDL/包/模型三名对齐（`pkg/arch` + 各仓的 `internal/arch/`） |

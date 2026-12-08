@@ -11,7 +11,7 @@ RPC 面（kitex/thrift）、serve 生命周期、结果整形与输出契约、�
 | 仓库 | 是什么 |
 |---|---|
 | [`yi-nology/jumpserver-mgmt`](https://github.com/yi-nology/jumpserver-mgmt) | 管理面 MCP 服务（97 个工具） |
-| [`yi-nology/jumpserver-exec`](https://github.com/yi-nology/jumpserver-exec) | 执行面 MCP 服务（15 个工具） |
+| [`yi-nology/jumpserver-exec`](https://github.com/yi-nology/jumpserver-exec) | 执行面 MCP 服务（19 个工具） |
 | **`yi-nology/jumpserver-kit`**（本仓） | 两者共用的底座 |
 
 ---
