@@ -6,10 +6,107 @@
 ## [Unreleased]
 
 ### 变更
+- **命令风险分类：看不见的载荷一律 fail closed，同时收回三条预存误判**（`pkg/risk`；
+  行为变化，按 minor 发）。判据仍是本仓那条不对称规则：**误报 = 一次确认（可承受），
+  漏报 = 一次免确认的不可逆执行（不可承受）**。
+  - **动态命令名 ⇒ DANGEROUS**：`$CMD -rf /`、`CMD=rm; $CMD -rf /`、`$(echo rm) -rf /`。
+    上游把动态名交成占位词 `<dynamic>`，旧版「名字为空就跳过这一条」⇒ 载荷挂在
+    占位符上、整句落 MODIFY 免确认。
+  - **shell 的脚本不在参数里 ⇒ DANGEROUS**：`printf 'rm -rf /' | sh`、
+    `curl … | bash`、`sh -s`、`bash -`、裸 `sh`。旧版「没有 `-c` 就 return false」。
+  - **`-c` 可能捆在别的短旗里**：`bash -lc '…'`、`bash -ec '…'` 旧版只认字面
+    `-c` ⇒ 载荷整个逃逸。
+  - **双层 shell 的内层载荷**：上游对双引号词保留 `\"` 转义，再解析时 `\"rm`
+    成为一个词、命令名不再是 `rm` ⇒ 旧版逃逸。现在递归前还原 `\"`/`\'`。
+  - **写目标看不见 ⇒ DANGEROUS**：`> $DEV`、`> $(…)`（旧版直接跳过，落 UNKNOWN ⇒
+    不要求确认）、`tee $LOG`、`dd … of=$DEV`、`cp/mv/install … $DEST`。
+  - **解释器的内联代码 ⇒ DANGEROUS**：`perl -e`、`python3 -c`、`ruby -e`、`node -e`、
+    `php -r`、`lua -e`。判不了这门语言要干什么（`unlink`、`shutil.rmtree` 都不是
+    shell 原语，靠关键字表只会漏）⇒ 不设关键字表，内联即危险；裸解释器读 stdin
+    （`python3 <<EOF`、`python3 -`）同样危险。⚠️ 解释器按**名字族**认（`python3.11`、
+    `perl5` 与不带版本号的是同一件事，精确名字表会漏），但族匹配收紧到「python +
+    数字/点」—— 放宽成前缀会把 `node_exporter` 这类**只带旗标的守护进程**误判成
+    「裸解释器读 stdin」。
+  - **「载荷在别处执行」的三条新通道**（本轮对抗式探针自己攻出来的，不在旧登记里）：
+    - `tar --to-command='sh -c "…"'` / `--use-compress-program=` / `-I` —— 值就是一条命令行，
+      tar 解包时每个文件跑一次；
+    - `ssh host 'rm -rf /data'` —— 主机之后的操作数被 ssh 拼成一行 shell 交给远端；
+    - `docker run --entrypoint sh img -c 'rm -rf /'` —— `--entrypoint` 才是容器里跑的程序，
+      镜像后面的操作数是**它的参数**（旧版把 `-c` 当成内层命令名，载荷整个逃逸）。
+  - **剥壳之后的动态命令名**（独立审阅抓的，第二轮修）：`sudo $CMD -rf /x`、`env`/`nohup`/
+    `nice`/`timeout`/`xargs`/`command`/`exec $CMD`、`find . -exec $CMD {} \;` —— 顶层只看到
+    包装器，剥到内层才是那个看不见的名字（`judgeInvocation` 是剥壳 / `find -exec` /
+    `peelElsewhere` 的共同入口 ⇒ 一处覆盖全部路径）。⚠️ 判据用 Contains 不用相等：上游对
+    `/usr/local/bin/$TOOL` 交下来的是 `/usr/local/bin/<dynamic>`（字面前缀跟着留下）。
+  - **解释器把代码字母捆进短旗**（同一个审阅抓的）：`perl -ne`、`perl -lane`、`python3 -uc`、
+    `node --eval`、`ruby -we` —— 只认精确 `-e`/`-c` 等于放过内联代码最常见的写法。
+  - **shell 的脚本操作数是动态的 / 是 stdin 伪文件**：`bash $SCRIPT`、`bash <(curl …)`、
+    `bash /dev/stdin < x.sh`（伪文件不是脚本文件，读的还是 stdin）。
+  - **载荷是一整条命令字符串的包装器**：`watch 'rm -rf /x'`（旧版把它当程序名，判不动）。
+  - **git 自己的执行钩子**：`git -c core.pager='sh -c "…"' log` 旧版判 **READ**（连写都不算）——
+    `git -c <键>=<值>` 里键是执行钩子（`core.pager`/`core.sshCommand`/`core.editor`/
+    `core.fsmonitor`/`core.hooksPath`/`diff.external`/`gpg.program`/`alias.*`/`filter.*`）时
+    把**值当命令再判一遍**；且这类「表里是只读、实际会 spawn」的形态要在**只读短路口之前**
+    掀掉（否则永远走不到判定）。
+  - **rsync 的 `-e` / `--rsh` / `--rsync-path`** 也是一条命令（前者本机起，后者远端起）。
+  - **写设备的另外三条通道**：`cp img /dev/sda`、`mv … /dev/sda`、`install … /dev/sda`
+    旧版整族 MODIFY 免确认（入档的只有 dd / 重定向 / tee）。
+  - **收回本轮自己引入的摩擦**（独立审阅抓的）：`/dev/shm`、`/dev/mqueue`、`/dev/hugepages`
+    是**挂载点**不是设备节点（`cp -a /opt/app /dev/shm/` 曾是写普通文件）；解释器的
+    `-V`/`-v`/`-h` 与 `--version`/`--help` 是同一个动作（`python3 -V`、`node -v` 曾要确认）；
+    容器 / pod 里起**裸 shell**（`docker exec web sh`、`kubectl exec -it pod -- bash`）在这个
+    通道上 stdin 不接、跑不出载荷，维持 MODIFY。
+  - **收回预存误判**（同一个破坏面的错判，方向相反）：`dd of=/tmp/img`（写普通文件，
+    与 `> file` 同档）、`dd of=/dev/null`、`tee /dev/stderr`、`> /dev/stderr`、
+    `> /dev/tty`、`> /dev/fd/2` —— 旧版「任何 `of=` 都危险」+「只豁免 /dev/null 与
+    /dev/zero 两个名字」⇒ 日常写法要一次多余确认。
+  - **`command -v a b c` 不再被当成「跑 shell」**：`command` 是剥壳包装器，剥掉
+    `-v` 后 `bash` 就成了「无 `-c` 的 shell」（而它后面正好跟着一串名字）⇒ 一次纯
+    查询要被确认。**这是执行面 connectivity 配方里的第一条命令**（实测误判），
+    由新增的配方守卫当场抓住。
+  - ⚠️ **刻意不升级的两处**（同一个动作不许两种待遇）：`bash deploy.sh` 与
+    `./deploy.sh` 都是「跑一个看不见的脚本」⇒ 都 MODIFY；`python3 manage.py`（脚本
+    文件 / `-m 模块`）同理。把前者判危险只会教人绕开 shell。
+  - ⚠️ **接受的摩擦**（写进文档，别当缺陷）：`cp /opt/app \$DEST/`、
+    `echo x > $LOG`、`mv app \$BAK/$(date +%F)` 这类**目标动态**的写现在要一次确认
+    —— 想免确认就用字面路径。
+
+### 已知缺口（本轮新登记，**未修**）
+- （`git -c <执行钩子键>=<命令>` 与 `rsync -e/--rsh/--rsync-path` 已在第二轮修掉，见「变更」；
+  它们的键表是**白名单**（`gitExecKeys`），认不出的键维持原判定 —— git 新增执行钩子时
+  要记得加进去。）
+- `vim -c '!rm -rf /'` 一族：编辑器的 `-c`/`--cmd`/`-S`/`+cmd`（以及 `-u <vimrc>` 加载脚本）
+  都是「在编辑器里执行命令」，语法是 ex 不是 shell。
+- `ssh -o ProxyCommand='…'`：ProxyCommand 是**本机**执行（上面的 ssh 规则只判远端命令）。
+- **以旗标写文件的工具族**（`openssl enc -out /dev/sda`、`gpg -o`、`docker save -o`、
+  `kubectl cp` 的目标……）：判它们要一张「哪个旗标是写目标」的表，而那张表覆盖不全时
+  只会给人「已经判过了」的错觉。当前只有 dd / 重定向 / tee / cp / mv / install 五条通道。
+- **管道里的数据流不建模**：`printf 'rm -rf /' | xargs -I{} sh -c '{}'` —— 载荷经管道从
+  另一条命令流进来，分类器只看本行的词。这类形态判不了，也不假装判得动；真正的载荷
+  如果直接写成 `sh -c 'rm -rf /'` 是会被抓住的。
 
 ### 新增
+- **配方的机械守卫**（`pkg/risk/bypass_test.go` 的 `TestTheOpsRecipesNeedNoConfirmation`）：
+  执行面 skills 里写着「不需要 confirm」的 22 条命令（health-check 10 + connectivity 8 +
+  kubectl 4）逐条在测。此前这句话只靠人回查（文档里记了两次回查日期）；现在分类器
+  一升级就转红 ⇒ 要么改回去、要么同步改 skills 与 CHANGELOG。
+- **旁路家族的回归测试**（`TestInvisiblePayloadFamiliesAreDangerous`，27 条）与
+  **收窄那一半的对照组**（`TestNarrowingKeepsEverydayWritesAndQueriesUnaffected`）。
+  红绿已验：同一份测试放到 v0.16.1 的 `risk.go` 上跑，**26 条旁路红 + 6 条收窄对照红**
+  （预存误判是 6 条，不是 3 条）。
+- **AGENTS.md §4.10**：把「宁枉勿纵」这条判据、以及「判不动的要和同类同档」写进
+  agent 契约（此前只散落在 `risk.go` 的注释里）。
 
 ### 修复
+- 上一条 v0.16.1 登记的**风险分类已知缺口**：**六条里五条关掉**（动态命令名、写设备的另外
+  两条通道、动态重定向目标、载荷藏在解释器里、引号嵌套退化、预存伪设备误判 —— 其中
+  「动态命令名」与「解释器内联代码」在第二轮的独立审阅里补了**剥壳路径**与**捆绑短旗**
+  两个更常见的拼写，见下），**一条只收窄未关闭**（解释器的语言语义：现在按「内联即危险」
+  整体收口，不再逐条识别）。原清单在 0.16.1 段，标 `已修`：
+  动态命令名 / 写设备的另外两条通道 / 动态重定向目标 / 载荷藏在解释器里 /
+  引号嵌套退化 / 预存伪设备误判。**未关的两条**如实留在这里：`the password was x`
+  那类无键名散文（脱敏，不是风险分类）与「内联代码里我们能认出的原语」之外的
+  语言语义（现在按「内联即危险」整体收口，不再逐条识别）。
 
 ## [0.16.1] - 2026-12-09
 ### 变更
@@ -30,7 +127,10 @@
 
 ### 新增
 - **风险分类的已知缺口登记**（`pkg/risk`，本轮只登记、**不修**）：v0.16.0 把三条
-  「判定缺席」改成 fail closed，独立审阅点名下面这些形态仍免确认，需单独立单：
+  「判定缺席」改成 fail closed，独立审阅点名下面这些形态仍免确认，需单独立单。
+  ⚠️ **这些绝大部分已在 v0.17.0 修掉**（见 Unreleased 的「变更」与「修复」；仍未修的
+  形态登记在同一段的「已知缺口」里）—— 这一段原样保留，作为「当时确实是这样」的证据，
+  别照着它判今天的行为：
   - 动态命令名：`$CMD -rf /`、`$(echo rm) -rf /`（bashguard 给的名字是空 ⇒ 不判）；
   - 写设备的另外两条通道：`cp img /dev/sda`、`mv … /dev/sda`、`install … /dev/sda`
     （入档的只有 dd / 重定向 / tee 三条）；

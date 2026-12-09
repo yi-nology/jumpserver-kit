@@ -916,6 +916,44 @@ JumpServer 堡垒机 **admin 用户的 PrivateToken**（40 位十六进制，在
   （脚本末尾逐字节核对这一点）。
 - 实现只有一份（两个面共用），有守卫盯着两个入口都接上了它。
 
+### 4.10 命令风险分类 `pkg/risk/`：宁枉勿纵
+
+分类器决定「这条命令要不要人先看一眼」，所以它的错判**不对称**：
+**误报 = 一次多余的确认（可承受），漏报 = 一次免确认的不可逆执行（不可承受）**。
+判据就是这一条，别用「看起来没什么危险」去放宽它。
+
+- ⚠️ **看不见的载荷一律 DANGEROUS**（不是 UNKNOWN —— UNKNOWN 不要求确认）：
+  命令名是动态的（`$CMD -rf /`）、shell 的脚本不在参数里（`printf 'rm -rf /' | sh`、
+  `curl … | bash`、`sh -s`、`bash -`）、写目标看不见（`> $DEV`、`cp img $DEV`、
+  `tee $LOG`）、解释器的内联代码（`perl -e '…'`、**含代码字母的捆绑短旗** `perl -ne`/
+  `python3 -uc`/`node --eval`）、解析器拒绝、超长、递归预算用尽。
+  ⚠️ **「看不见」的判据要落在剥壳之后**：`sudo $CMD -rf /x` 的顶层名字是 `sudo`，
+  `judgeInvocation` 剥到内层才看得见 `<dynamic>` —— 那里是剥壳 / `find -exec` /
+  `peelElsewhere` 的共同入口，一处覆盖全部路径；用 `Contains` 不用相等（上游对
+  `/usr/local/bin/$TOOL` 交下来是 `/usr/local/bin/<dynamic>`）。
+- **判不动的就和同类同档，别制造「同一个动作两种待遇」**：`bash deploy.sh` 与
+  `./deploy.sh` 都是「跑一个看不见的脚本」⇒ 都 MODIFY（免确认）；把前者判危险
+  只会教人绕开 shell。同理 `python3 manage.py`（脚本文件）与 `./deploy.sh`
+  同档，而**内联代码**判危险（那门语言判不了）。
+- **写设备才是不可逆的那一类**：`dd of=` / 重定向 / `tee` / `cp` / `mv` / `install`
+  的**设备节点**目标才算危险；写普通文件与 `> file` 同档。**伪设备**
+  （`/dev/stdout`、`/dev/stderr`、`/dev/tty`、`/dev/fd/*`、`/dev/pts/*`）是
+  「把输出送到终端或另一个 fd」，不是设备。
+- ⚠️ **配方由测试钉住**（`TestTheOpsRecipesNeedNoConfirmation`）：执行面 skills 里
+  那些写着「不需要 confirm」的命令逐条在测。分类器升级后它转红 = 配方里那条
+  命令开始要确认了 ⇒ 要么改回去、要么同步改 skills 与 CHANGELOG，**别默默加摩擦**。
+- ⚠️ **剥壳别把「查询」当「执行」**：`command -v bash …` 是查路径（剥下去会把
+  `bash` 当成要跑的 shell，而它后面正好跟着一串名字）。同类还有 `type`、
+  `which`：加包装器时先问「它真的会去跑内层吗」。
+- ⚠️ **只读短路口会跳过整段判定**：`git log` 在只读表里 ⇒ `classify` 在 `d.ReadOnly`
+  就返回了，`destructive` 根本没跑。所以「表里是只读、实际会 spawn 一条命令」的形态
+  （git 的执行钩子 `core.pager`/`core.sshCommand`/`alias.*=!…`、裸 `crontab` 装表）
+  **必须在短路口之前掀掉** —— 否则那条判定写在哪都不会被执行到。
+- ⚠️ **还没收的那些，写在这里别让人以为已经收口**：编辑器执行（`vim -c '!cmd'` 一族）、
+  `ssh -o ProxyCommand=…`（本机执行）、以旗标写文件的工具族（`openssl enc -out`、
+  `gpg -o`、`docker save -o`）、管道里的数据流（`printf … | xargs sh -c '{}'`）。
+  它们的具体边界登记在 CHANGELOG 的「已知缺口」里。
+
 ---
 
 ## 5. 验证要求（交付前必须过）

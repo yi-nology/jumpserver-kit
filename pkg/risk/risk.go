@@ -154,6 +154,12 @@ func classify(cmd string, depth int) jms.CommandClass {
 	if d.ReadOnly && bareStdinInstall(d.AllCalls) {
 		d.ReadOnly = false
 	}
+	// 只读短路口**先于** destructive 走：所以「git 自己的执行钩子」这类
+	// 「表里是只读、实际会 spawn 一条命令」的形态必须在这一步掀掉，否则
+	// `git -c core.pager='sh -c "rm -rf /x"' log` 会一路判 READ（免确认）。
+	if d.ReadOnly && gitConfigExecAny(d.AllCalls, depth) {
+		d.ReadOnly = false
+	}
 	if d.ReadOnly {
 		// The parser says this cannot write. That is the strongest
 		// statement we can make without running it.
@@ -169,9 +175,15 @@ func classify(cmd string, depth int) jms.CommandClass {
 	// confirmation asked). Measured 2026-11-05.
 	judged := false
 	for _, c := range d.AllCalls {
-		if c.Name == "" {
-			// A dynamic command name ($VAR) says nothing about what runs.
+		if c.Name == "" && len(c.Args) == 0 {
+			// 裸赋值（FOO=bar / FOO=$(date)）：没有命令可判，什么都没跑。
 			continue
+		}
+		if isUnknownCommandName(c) {
+			// 命令名是动态的（$CMD -rf /、$(echo rm) -rf /）或压根没有名字：
+			// 看不见跑的是哪个程序 ⇒ 与「解析器拒绝」同一条纪律，fail closed。
+			// ⚠️ 旧行为：跳过这一条 ⇒ 载荷挂在 <dynamic> 上，整条落 MODIFY 免确认。
+			return jms.CommandClass_DANGEROUS
 		}
 		judged = true
 		if judgeInvocation(c.Name, c.Args, depth) {
@@ -252,7 +264,11 @@ func dangerousRedirect(f *syntax.File) bool {
 			}
 			target, lit := wordLiteral(r.Word)
 			if !lit {
-				continue // a dynamic target ($DEV) says nothing about where
+				// 动态目标（> $DEV / > $(…)）：看不见写到哪里，而写设备正是
+				// 不可逆的那一类 ⇒ fail closed。
+				// ⚠️ 旧行为：跳过 ⇒ `> $DEV` 落 UNKNOWN，不要求确认。
+				found = true
+				return false
 			}
 			if isDeviceNode(target) {
 				found = true
@@ -264,13 +280,320 @@ func dangerousRedirect(f *syntax.File) bool {
 	return found
 }
 
-// isDeviceNode reports whether a write target is a device node. /dev/null
-// and /dev/zero are excluded: discarding output is the everyday case, and
-// /dev/zero discards writes the same way. The redirect spelling and the tee
-// operand spelling share this one judgement (kit#32).
+// isDeviceNode 报告写目标是不是设备节点。重定向拼写与 tee 操作数拼写
+// 共用这一份判定（kit#32）。
+//
+// /dev/null 与 /dev/zero 排除在外：丢弃输出是日常用法，/dev/zero 同样只是
+// 丢弃写入。另外排除的是**伪设备**（终端与 fd 别名）：/dev/stdout、
+// /dev/stderr、/dev/stdin、/dev/tty、/dev/console、/dev/fd/*、/dev/pts/*
+// —— 往它们写是「把输出送到终端 / 另一个 fd」，不是抹盘。
+// ⚠️ 旧行为把它们判成 DANGEROUS（`> /dev/stderr`、`tee /dev/stderr`、
+// `dd of=/dev/null` 这类日常写法要一次多余的确认）。
+// 其余 /dev/* 一律仍按设备走（fail closed：认不出的设备节点不当无害）。
 func isDeviceNode(target string) bool {
-	return strings.HasPrefix(target, "/dev/") &&
-		target != "/dev/null" && target != "/dev/zero"
+	if !strings.HasPrefix(target, "/dev/") {
+		return false
+	}
+	switch target {
+	case "/dev/null", "/dev/zero", "/dev/stdout", "/dev/stderr",
+		"/dev/stdin", "/dev/tty", "/dev/console":
+		return false
+	}
+	if strings.HasPrefix(target, "/dev/fd/") || strings.HasPrefix(target, "/dev/pts/") {
+		return false
+	}
+	// 这几个是**挂载点**（tmpfs / mqueue / hugepages），写在里面是写普通文件：
+	// /dev/shm 是 MySQL tmpdir 与构建缓存的常用落点，判成设备会让日常命令要确认。
+	for _, m := range []string{"/dev/shm", "/dev/mqueue", "/dev/hugepages"} {
+		if target == m || strings.HasPrefix(target, m+"/") {
+			return false
+		}
+	}
+	return true
+}
+
+// dynamicWord 是上游 bashguard 给「动态词」的占位（$VAR / $(…) / 反引号）。
+const dynamicWord = "<dynamic>"
+
+// isLiteralArg 报告上游交下来的这个词是不是字面量（动态词会被替换成占位符）。
+func isLiteralArg(s string) bool { return !strings.Contains(s, dynamicWord) }
+
+// isUnknownCommandName 报告这次调用「跑的是哪个程序」不可知。
+func isUnknownCommandName(c bashguard.Invocation) bool {
+	// ⚠️ Contains 不用相等：上游对 `/usr/local/bin/$TOOL` 交下来的是
+	// `/usr/local/bin/<dynamic>`（已拼好的字面前缀跟着留下）。
+	if strings.Contains(c.Name, dynamicWord) {
+		return true
+	}
+	// 有参数却没有名字：上游没能给出名字，同样看不见命令。
+	return c.Name == "" && len(c.Args) > 0
+}
+
+// shellPayload 找 shell 的「-c 载荷」：-c 可能与别的短旗捆在一起
+// （bash -lc '…'、sh -ec '…'）—— 只认字面 "-c" 会让 `bash -lc 'rm -rf /x'`
+// 的载荷整个逃逸（旧行为落 MODIFY 免确认）。
+func shellPayload(args []string) (string, bool) {
+	for i, a := range args {
+		if len(a) < 2 || a[0] != '-' || a[1] == '-' {
+			continue
+		}
+		if strings.ContainsRune(a[1:], 'c') && i+1 < len(args) {
+			return args[i+1], true
+		}
+	}
+	return "", false
+}
+
+// unescapeQuotes 还原 bashguard 交下来的载荷里的 \" 与 \'。
+//
+// ⚠️ 上游 literalWord 对**双引号词**保留反斜杠转义：`bash -c "bash -c \"rm -rf /x\""`
+// 的载荷交下来是 `bash -c \"rm -rf /x\"`，再解析一次时 `\"rm` 变成一个词、
+// 命令名就不再是 rm ⇒ 内层载荷整个逃逸（旧行为落 MODIFY 免确认）。
+func unescapeQuotes(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, `\"`, `"`), `\'`, `'`)
+}
+
+// onlyVersionOrHelpFlags 报告这次调用只是问版本/帮助（bash --version）。
+// ⚠️ 只认长旗标：短旗标在各个 shell / 解释器上语义不一（bash 的 -v 是
+// 「打印读入的行」而不是版本），认错会把一次真执行放过去。
+func onlyVersionOrHelpFlags(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	for _, a := range args {
+		switch a {
+		case "--version", "--help":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// ── 解释器（perl / python / ruby / node / php / lua）──────────────────────
+
+// gitExecKeys 是那些「值是一条命令、git 会去执行」的配置键（前缀匹配的用 / 标）。
+//
+// ⚠️ 白名单不是黑名单：认不出的键维持原判定（通常 MODIFY），否则每加一个 git 选项
+// 都要改这里。这几个键的共同点是**git 自己 spawned 它们**（pager / ssh / editor /
+// fsmonitor / diff / gpg / hooks / alias 的 `!` 形态 / filter 的 smudge-clean）。
+var gitExecKeys = []string{
+	"core.pager", "core.sshcommand", "core.editor", "core.fsmonitor", "core.hookspath",
+	// core.gitproxy（ssh 前置代理）与 core.alternaterefscommand（列 ref 时执行）
+	// 同样是「值是一条命令」。
+	"core.gitproxy", "core.alternaterefscommand",
+	"diff.external", "gpg.program", "alias.", "filter.", "pager.", "sequence.editor",
+	"credential.helper",
+}
+
+// gitConfigExecAny 报告这组调用里有没有「git 的执行钩子配置」。
+func gitConfigExecAny(calls []bashguard.Invocation, depth int) bool {
+	for _, c := range calls {
+		if gitConfigExec(c.Name, c.Args, depth) {
+			return true
+		}
+	}
+	return false
+}
+
+// gitConfigExec 判 `git -c <key>=<value>`：键是执行钩子 ⇒ 把值**当命令再判一遍**
+// （`core.pager=less` 仍 MODIFY，`core.pager='sh -c "rm -rf /x"'` 危险）。
+// ⚠️ 旧版整族落在只读表里 ⇒ `git -c core.pager='…' log` 判 READ（免确认、连写都不算）。
+func gitConfigExec(name string, args []string, depth int) bool {
+	if name != "git" {
+		return false
+	}
+	for i := 0; i < len(args); i++ {
+		kv := ""
+		switch {
+		case args[i] == "-c" || args[i] == "--config":
+			if i+1 < len(args) {
+				kv = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(args[i], "--config="):
+			kv = strings.TrimPrefix(args[i], "--config=")
+		}
+		if kv == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		key = strings.ToLower(key)
+		exec := false
+		for _, want := range gitExecKeys {
+			if strings.HasPrefix(key, want) {
+				exec = true
+				break
+			}
+		}
+		if !exec {
+			continue
+		}
+		value = strings.TrimPrefix(value, "!") // alias.x=!cmd 的 shell 形态
+		if RequiresConfirmation(classify(value, depth+1)) {
+			return true
+		}
+	}
+	return false
+}
+
+// interpreterCodeFlags 给出该解释器「内联代码」的旗标（不是解释器 ⇒ ok=false）。
+//
+// ⚠️ 按**名字族**判，不是按精确名字：`python3.11 -c …` 与 `python3 -c …` 是同一件事，
+// 精确表会让带版本号的那条悄悄免确认。⚠️ 但族匹配必须收紧到「python + 数字/点」——
+// 放宽成前缀会把 `node_exporter`（只带旗标的守护进程）误判成「裸解释器读 stdin」。
+//
+// ⚠️ 代码字母**可以是捆绑短旗里的一员**：`perl -ne`、`perl -lane`、`python3 -uc` 都是
+// 内联代码（实测执行语义：`python3 -uc 'print(1)'` 输出 1）。只认精确 `-e`/`-c` 等于
+// 放过最常用的那种写法。
+func interpreterCodeFlags(name string) (short string, long []string, ok bool) {
+	if isPythonName(name) {
+		return "c", nil, true
+	}
+	switch name {
+	case "perl", "perl5":
+		return "eE", nil, true
+	case "ruby":
+		return "e", nil, true
+	case "node", "nodejs":
+		// node 的 `--eval` / `--print` 与 `-e` / `-p` 是同一件事。
+		return "ep", []string{"--eval", "--print"}, true
+	case "lua", "luajit":
+		return "e", nil, true
+	case "php":
+		return "r", nil, true
+	}
+	return "", nil, false
+}
+
+// isPythonName 报告 name 是不是 CPython 的可执行名（python / python2 / python3.11）。
+func isPythonName(name string) bool {
+	rest, ok := strings.CutPrefix(name, "python")
+	if !ok {
+		return false
+	}
+	for _, r := range rest {
+		if (r < '0' || r > '9') && r != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// interpreterDanger 判解释器调用：
+//   - 内联代码（perl -e '…'、python3 -c '…'、php -r '…'）⇒ 危险。判不了这门
+//     语言要干什么（perl 的 unlink、python 的 shutil.rmtree 都不是 shell 原语，
+//     靠关键字表只会漏），看不见 ⇒ 按危险走。与 eval 的区别是 eval 的载荷是
+//     shell 文本、能再判一遍；这里判不了。
+//   - 脚本在文件里（python3 manage.py migrate）、模块（python3 -m x）⇒ 与
+//     `./deploy.sh` 同一次执行、同一个破坏面 ⇒ 同档（MODIFY 免确认）。
+//   - 裸解释器读 stdin（python3 <<EOF、python3 - <<EOF）⇒ 载荷不在命令里 ⇒ 危险。
+//   - 只问版本/帮助（python3 --version）⇒ 放行。
+//
+// ⚠️ 旧行为：整族不在表里 ⇒ 一律 MODIFY 免确认（`perl -e 'system("rm -rf /")'`
+// 一行都不用确认就下发）。
+func interpreterDanger(name string, args []string) bool {
+	short, long, ok := interpreterCodeFlags(baseName(name))
+	if !ok {
+		return false
+	}
+	operand, module := "", false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-m" && i+1 < len(args) {
+			module = true // -m <模块>：跑的是模块代码
+			i++
+			continue
+		}
+		if isCodeFlag(a, short, long) {
+			return true // 内联代码：判不了 ⇒ 危险（连缺载荷的畸形写法也按危险收）
+		}
+		if a != "-" && strings.HasPrefix(a, "-") {
+			continue
+		}
+		if operand == "" && a != "-" {
+			operand = a
+		}
+	}
+	if module || operand != "" {
+		return false
+	}
+	if onlyVersionOrHelpFlags(args) || interpreterQueryFlag(args) {
+		return false
+	}
+	return true // 裸解释器读 stdin
+}
+
+// isCodeFlag 报告这个旗标是不是「内联代码」：长旗精确匹配，短旗**可以是捆绑的一员**
+// （`perl -ne` = -n + -e、`python3 -uc` = -u + -c）。
+// interpreterQueryFlag 报告这些旗标只是「问版本 / 问帮助」：--version / --help 与
+// 解释器自己的短旗标（-V / -v / -h）是**同一个动作**。
+// ⚠️ 只对解释器放宽：shell 的 bash -v 是「打印读入的行」，与版本不是一件事。
+func interpreterQueryFlag(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	for _, a := range args {
+		switch a {
+		case "--version", "--help":
+			continue
+		}
+		if len(a) == 2 && a[0] == '-' && strings.ContainsRune("Vvh", rune(a[1])) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isCodeFlag(a, short string, long []string) bool {
+	for _, f := range long {
+		if a == f {
+			return true
+		}
+	}
+	if len(a) < 2 || a[0] != '-' || a[1] == '-' {
+		return false
+	}
+	return strings.ContainsAny(a[1:], short)
+}
+
+// shellScriptOperand 报告 shell 这次跑的是不是一个**显式脚本文件**
+// （bash deploy.sh / sh /opt/app/run.sh）。没有 ⇒ 载荷来自 stdin / 管道。
+// ⚠️ `-s`（强制读 stdin）不是脚本文件：它正好相反。
+func shellScriptOperand(args []string) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-s" {
+			return "", false // 强制读 stdin：与「跑文件」正好相反
+		}
+		if a == "--" {
+			continue
+		}
+		// 动态操作数（bash $SCRIPT / bash <(curl …)）看不见脚本内容 —— 与
+		// cp x $DEST 同一条纪律：按「没有脚本文件」处理，落危险一侧。
+		if !isLiteralArg(a) {
+			return "", false
+		}
+		// stdin 的伪文件不是脚本文件：bash /dev/stdin < x.sh 读的还是 stdin。
+		if a == "/dev/stdin" || a == "/dev/fd/0" {
+			return "", false
+		}
+		if strings.HasPrefix(a, "-") {
+			if a == "-" {
+				return "", false // bash - 也是从 stdin 读脚本
+			}
+			if a == "-o" || a == "+o" || a == "-O" || a == "+O" {
+				i++ // 这几个吃一个值（set -o errexit 的形态）
+			}
+			continue
+		}
+		return a, true
+	}
+	return "", false
 }
 
 // wordLiteral is a word's spelling when every part of it is literal text.
@@ -312,18 +635,36 @@ func writePart(b *strings.Builder, p syntax.WordPart) bool {
 // arguments as shell, so those arguments are classified again.
 func judgeInvocation(name string, args []string, depth int) bool {
 	name = baseName(name)
+	// 剥壳之后的名字也可能是动态的：`sudo $CMD -rf /x` 的 AllCalls 是
+	// {sudo [<dynamic> -rf /x]}，顶层只看到 sudo，剥到内层才是那个看不见的名字。
+	// 这里是剥壳、find -exec、peelElsewhere 的**共同入口** ⇒ 一处覆盖全部路径。
+	// ⚠️ 用 Contains 不用相等：上游会把「已拼好的字面前缀」一起留下
+	// （`/usr/local/bin/$TOOL` 交下来是 `/usr/local/bin/<dynamic>`）。
+	if strings.Contains(name, dynamicWord) {
+		return true
+	}
 	// Shells: classify the script, not the shell.
 	if isShell(name) {
-		for i, a := range args {
-			if a == "-c" && i+1 < len(args) {
-				return RequiresConfirmation(classify(args[i+1], depth+1))
-			}
+		if payload, ok := shellPayload(args); ok {
+			return RequiresConfirmation(classify(unescapeQuotes(payload), depth+1))
 		}
-		return false
+		// 没有 -c，分两种：
+		//   - 显式脚本文件（`bash deploy.sh`）：文件在那台机器上，与
+		//     `./deploy.sh` 是同一次执行、同一个破坏面 ⇒ 同档（MODIFY 免确认）。
+		//     把它判危险只会让「脚本执行」这一整族凭空要确认，而 `./deploy.sh`
+		//     仍是免确认 —— 同一个动作两种待遇，等于教人绕开 shell。
+		//   - 否则（裸 shell、`-s`、stdin / 管道 / 重定向喂脚本）：载荷根本不在
+		//     这条命令里，看不见 ⇒ 与 sed -f / awk -f 同一条纪律，按危险走。
+		//     ⚠️ 旧行为：return false ⇒ `printf 'rm -rf /' | sh`、
+		//     `curl … | bash`、`sh -s < x.sh` 全部免确认。
+		if _, ok := shellScriptOperand(args); ok {
+			return false
+		}
+		return !onlyVersionOrHelpFlags(args)
 	}
 	if name == "eval" && len(args) > 0 {
 		// eval executes its arguments as shell text.
-		return RequiresConfirmation(classify(strings.Join(args, " "), depth+1))
+		return RequiresConfirmation(classify(unescapeQuotes(strings.Join(args, " ")), depth+1))
 	}
 	if real, rest, wrapped := peelWrapper(name, args); wrapped {
 		return judgeInvocation(real, rest, depth+1)
@@ -340,6 +681,17 @@ func judgeInvocation(name string, args []string, depth int) bool {
 				argv = argv[1:] // 分隔符不是命令
 			}
 			if len(argv) > 0 {
+				// 载荷是一整条命令**字符串**（watch 'rm -rf /x'）：它不是一个程序名，
+				// 按 shell 文本判。旧版把它当名字交给 destructive ⇒ 判不动（免确认）。
+				if len(argv) == 1 && strings.ContainsAny(argv[0], " \t") {
+					return RequiresConfirmation(classify(argv[0], depth+1))
+				}
+				// 容器 / pod 里起一个**裸 shell**（docker exec web sh、kubectl exec -it
+				// pod -- bash）：这个通道 stdin 不接，跑不出载荷 ⇒ 维持 MODIFY，
+				// 不凭空给排障日常加一次确认。带 -c 或脚本操作数的仍照判。
+				if len(argv) == 1 && isShell(baseName(argv[0])) {
+					return false
+				}
 				return judgeInvocation(argv[0], argv[1:], depth+1)
 			}
 		}
@@ -381,6 +733,13 @@ var peelBare = map[string]bool{
 func peelWrapper(name string, args []string) (inner string, rest []string, ok bool) {
 	vf, isWrapper := peelValueFlags[name]
 	if !isWrapper && !peelBare[name] {
+		return "", nil, false
+	}
+	if name == "command" && len(args) > 0 && (args[0] == "-v" || args[0] == "-V") {
+		// `command -v bash` 查的是路径，不是跑 bash。剥下去会把 bash 当成
+		// 要执行的命令，而它后面跟着一串名字 —— 正好命中「无 -c 的 shell」
+		// 那条 fail closed，把一次纯查询判成要确认（实测：connectivity 配方
+		// 的 `command -v bash nc curl ping getent ip ss` 被误判 DANGEROUS）。
 		return "", nil, false
 	}
 	i := skipFlags(args, vf)
@@ -449,6 +808,72 @@ var peelElsewhere = map[string]elsewhereRule{
 		argv: func(args []string) []string { return args[skipFlags(args, systemdRunValueFlags):] },
 	},
 	"watch": {argv: func(args []string) []string { return args[skipFlags(args, watchValueFlags):] }},
+	// tar 的 --to-command / --use-compress-program / -I 收的是一条**命令行**，
+	// tar 会去执行它（解包时每个文件一次）。旧版整族不在表里 ⇒
+	// tar --to-command='sh -c "rm -rf /x"' -xf a.tar 落 MODIFY 免确认。
+	"tar": {text: tarProgramText},
+	// ssh 把主机之后的操作数**拼成一行 shell 文本**交给远端 shell。旧版不在表里
+	// ⇒ ssh host 'rm -rf /data' 免确认（命令根本不在本机跑）。
+	"ssh": {text: sshRemoteText},
+	// rsync 的 -e / --rsh / --rsync-path 也是**一条命令**（前者本机起，后者远端起）。
+	"rsync": {text: rsyncProgramText},
+}
+
+// tarProgramText 取出 tar 会去执行的那条命令行（没有就返回空）。
+// ⚠️ 三个旗标是同一条纪律的三个拼写：--to-command / --use-compress-program / -I。
+func tarProgramText(args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		for _, long := range []string{"--to-command=", "--use-compress-program=", "--rsh-command="} {
+			if v, ok := strings.CutPrefix(a, long); ok {
+				return v
+			}
+		}
+		if a == "--to-command" || a == "--use-compress-program" || a == "--rsh-command" || a == "-I" {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+	}
+	return ""
+}
+
+// rsyncProgramText 取出 rsync 会去执行的命令行（-e / --rsh / --rsync-path）。
+func rsyncProgramText(args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		for _, long := range []string{"--rsh=", "--rsync-path="} {
+			if v, ok := strings.CutPrefix(a, long); ok {
+				return v
+			}
+		}
+		if a == "-e" || a == "--rsh" || a == "--rsync-path" {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+	}
+	return ""
+}
+
+// sshValueFlags 是 ssh 那些吃一个值的旗标：跳过去才落在主机上。
+var sshValueFlags = map[string]bool{
+	"-B": true, "-b": true, "-c": true, "-D": true, "-E": true, "-e": true,
+	"-F": true, "-I": true, "-i": true, "-J": true, "-L": true, "-l": true,
+	"-m": true, "-O": true, "-o": true, "-p": true, "-Q": true, "-R": true,
+	"-S": true, "-W": true, "-w": true,
+}
+
+// sshRemoteText 取出 ssh 在远端跑的那行 shell 文本（交互登录返回空）。
+// ⚠️ 只认位置参数：主机之后的全是远端命令，ssh 把它们用空格拼起来交给远端
+// shell —— 所以它们是一条 shell 文本，按 shell 判。
+// ⚠️ -o ProxyCommand=… 是本机执行，不在这条规则里（见 CHANGELOG 的已知缺口）。
+func sshRemoteText(args []string) string {
+	i := skipFlags(args, sshValueFlags)
+	if i >= len(args) {
+		return ""
+	}
+	return strings.Join(args[i+1:], " ")
 }
 
 // 各「别处执行」包装器里消耗下一个参数的 flag：定位内层时跳过值，否则
@@ -515,11 +940,38 @@ func containerInner(args []string) []string {
 	if len(rest) < 2 || (rest[0] != "exec" && rest[0] != "run") {
 		return nil
 	}
-	j := skipFlags(rest[1:], containerValueFlags)
-	if j+1 >= len(rest[1:]) {
-		return nil
+	tail := rest[1:]
+	// --entrypoint 决定容器里跑的是哪个程序：镜像后面的操作数是**它的参数**，
+	// 不是内层命令本身。旧版把 -c 'rm -rf /' 当成内层命令名（judgeInvocation
+	// 拿到 "-c"）⇒ docker run --entrypoint sh img -c 'rm -rf /' 落 MODIFY 免确认。
+	entrypoint := ""
+	kept := make([]string, 0, len(tail))
+	for i := 0; i < len(tail); i++ {
+		if v, ok := strings.CutPrefix(tail[i], "--entrypoint="); ok {
+			entrypoint = v
+			continue
+		}
+		if tail[i] == "--entrypoint" && i+1 < len(tail) {
+			entrypoint = tail[i+1]
+			i++
+			continue
+		}
+		kept = append(kept, tail[i])
 	}
-	return rest[j+2:]
+	j := skipFlags(kept, containerValueFlags)
+	if j >= len(kept) {
+		if entrypoint == "" {
+			return nil
+		}
+		return []string{entrypoint}
+	}
+	if entrypoint == "" {
+		if j+1 >= len(kept) {
+			return nil
+		}
+		return kept[j+1:]
+	}
+	return append([]string{entrypoint}, kept[j+1:]...)
 }
 
 // kubectlExecInner 定位 kubectl「创建并进去执行」子命令的内层命令
@@ -691,6 +1143,12 @@ func destructive(inv bashguard.Invocation, depth int) bool {
 	if miniLanguageDanger(name, args) {
 		return true
 	}
+	if interpreterDanger(name, args) {
+		return true
+	}
+	if gitConfigExec(name, args, depth) {
+		return true
+	}
 	switch {
 	case name == "rm":
 		// A recursive delete is the classic one. `rm -f file` is not.
@@ -700,10 +1158,15 @@ func destructive(inv bashguard.Invocation, depth int) bool {
 	case name == "wipefs", name == "shred":
 		return true
 	case name == "dd":
-		// Writing to a device: dd if=... of=/dev/sda
+		// 写设备才是不可逆的那一类：dd if=... of=/dev/sda。写普通文件
+		// （of=/tmp/img）与 `> file` / `tee file` 同档（MODIFY）。
+		// ⚠️ 旧行为：任何 of= 都判危险 ⇒ `dd of=/dev/null` 这类日常丢弃被误判。
 		for _, a := range args {
-			if strings.HasPrefix(a, "of=") {
-				return true
+			if t, ok := strings.CutPrefix(a, "of="); ok {
+				if !isLiteralArg(t) {
+					return true // of=$DEV：目标不可见 ⇒ fail closed
+				}
+				return isDeviceNode(t)
 			}
 		}
 		return false
@@ -829,6 +1292,9 @@ func destructive(inv bashguard.Invocation, depth int) bool {
 			if a != "-" && strings.HasPrefix(a, "-") {
 				continue // tee 的旗标不吃独立值（--output-error 只收内联值）
 			}
+			if !isLiteralArg(a) {
+				return true // tee $DST：目标不可见 ⇒ fail closed
+			}
 			if isDeviceNode(a) {
 				return true
 			}
@@ -853,6 +1319,23 @@ func destructive(inv bashguard.Invocation, depth int) bool {
 		// 对经堡垒机远程操作的执行面，断网类操作还把操作者自己锁在外面。
 		// 其余（单条 add/del、拉起接口）可逆，维持原判定。
 		return slices.Contains(args, "flush") || ipLinkCut(args)
+	case name == "cp", name == "mv", name == "install":
+		// 写设备的另外两条通道：目标操作数落在设备节点上，与 dd of= / 重定向 /
+		// tee 同破坏面。⚠️ 旧行为：整族落 MODIFY 免确认（`cp img /dev/sda` 直写盘）。
+		dest := ""
+		for _, a := range args {
+			if a != "-" && strings.HasPrefix(a, "-") {
+				continue
+			}
+			dest = a // 最后一个操作数是目标（源是设备不算破坏）
+		}
+		if dest == "" {
+			return false
+		}
+		if !isLiteralArg(dest) {
+			return true // cp x $DEV：目标不可见 ⇒ fail closed
+		}
+		return isDeviceNode(dest)
 	case name == "docker", name == "podman":
 		for i, a := range args {
 			if a == "system" && i+1 < len(args) && args[i+1] == "prune" {
