@@ -6,8 +6,22 @@
 ## [Unreleased]
 
 ### 变更
+- **`docker`/`kubectl exec -i` 的裸 shell 改判危险**（收窄复审 2026-12-10 抓的真漏报）：
+  「容器通道 stdin 不接」这个豁免理由**没查 `-i`** —— `echo 'rm -rf /' | docker exec -i
+  web sh` 当时判 MODIFY 免确认，而它真能执行。现在带 `-i` / `--interactive` / `--stdin`
+  （含 `-it`、`-ti` 捆绑）时裸 shell 不再豁免。⚠️ 代价：`kubectl exec -it pod -- bash`
+  这类**交互排障要一次确认**（exec 面 skills 里没有 exec 形态，grep 零命中；误报=一次
+  确认，漏报=一次免确认的任意执行）。红绿：7 条 `-i` 用例在 v0.17.0 的 `risk.go` 上全
+  MODIFY（红）、真仓绿。
 
 ### 已知缺口（本轮新登记，**未修**）
+- **git 在 `-c` 之外的两条路**（收窄复审 2026-12-10 实测）：
+  - `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0='sh -c "…"' git log`
+    判 **READ**（环境变量不是这一行命令里的词，分类器看不见）；
+  - `git config core.pager 'sh -c "…"'` 判 **MODIFY**（写配置这一行本身无害，执行发生在
+    下一次 `git log` —— 分类器只判这一行）。
+  根子是「分类器只看这一行命令」：环境变量与未来执行都不在这一行里，和编辑器执行、
+  ProxyCommand 同一类边界。
 
 ### 新增
 
@@ -70,6 +84,9 @@
     `-V`/`-v`/`-h` 与 `--version`/`--help` 是同一个动作（`python3 -V`、`node -v` 曾要确认）；
     容器 / pod 里起**裸 shell**（`docker exec web sh`、`kubectl exec -it pod -- bash`）在这个
     通道上 stdin 不接、跑不出载荷，维持 MODIFY。
+    ⚠️ 2026-12-10 更正（复审抓的洞）：这个理由**只在不带 `-i` 时成立** —— `-i`/`-it` 把
+    stdin 接进去后 `echo … | docker exec -i web sh` 真能执行。已在 Unreleased 改判：
+    不带 `-i` 才维持 MODIFY，带 `-i` 即危险。
   - **收回预存误判**（同一个破坏面的错判，方向相反）：`dd of=/tmp/img`（写普通文件，
     与 `> file` 同档）、`dd of=/dev/null`、`tee /dev/stderr`、`> /dev/stderr`、
     `> /dev/tty`、`> /dev/fd/2` —— 旧版「任何 `of=` 都危险」+「只豁免 /dev/null 与

@@ -952,8 +952,10 @@ JumpServer 堡垒机 **admin 用户的 PrivateToken**（40 位十六进制，在
   （git 的执行钩子 `core.pager`/`core.sshCommand`/`alias.*=!…`、裸 `crontab` 装表）
   **必须在短路口之前掀掉** —— 否则那条判定写在哪都不会被执行到。
 - ⚠️ **还没收的那些，写在这里别让人以为已经收口**：编辑器执行（`vim -c '!cmd'` 一族）、
-  `ssh -o ProxyCommand=…`（本机执行）、以旗标写文件的工具族（`openssl enc -out`、
-  `gpg -o`、`docker save -o`）、管道里的数据流（`printf … | xargs sh -c '{}'`）。
+  `ssh -o ProxyCommand=…`（本机执行）、**git 的 `-c` 之外两条路**（`GIT_CONFIG_*` 环境
+  变量判 READ、`git config` 写文件判 MODIFY —— 分类器只看这一行，环境变量与未来执行
+  都不在行里）、以旗标写文件的工具族（`openssl enc -out`、`gpg -o`、`docker save -o`）、
+  管道里的数据流（`printf … | xargs sh -c '{}'`）。
   它们的具体边界登记在 CHANGELOG 的「已知缺口」里。
 
 ---

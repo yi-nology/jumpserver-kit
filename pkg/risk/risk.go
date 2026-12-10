@@ -686,10 +686,16 @@ func judgeInvocation(name string, args []string, depth int) bool {
 				if len(argv) == 1 && strings.ContainsAny(argv[0], " \t") {
 					return RequiresConfirmation(classify(argv[0], depth+1))
 				}
-				// 容器 / pod 里起一个**裸 shell**（docker exec web sh、kubectl exec -it
-				// pod -- bash）：这个通道 stdin 不接，跑不出载荷 ⇒ 维持 MODIFY，
+				// 容器 / pod 里起一个**裸 shell 且不带 -i**（docker exec web sh、
+				// kubectl exec pod -- bash）：不接 stdin 就跑不出载荷 ⇒ 维持 MODIFY，
 				// 不凭空给排障日常加一次确认。带 -c 或脚本操作数的仍照判。
-				if len(argv) == 1 && isShell(baseName(argv[0])) {
+				//
+				// ⚠️ 前提是「不带 -i」（复审 2026-12-10 抓的洞）：`-i` / `-it` 把本进程的
+				// stdin 接了进去 ⇒ `echo 'rm -rf /' | docker exec -i web sh` 是**真能执行**
+				// 的（当时判 MODIFY 免确认）。「stdin 不接」这个理由只在不带 -i 时成立。
+				// 代价：`kubectl exec -it pod -- bash` 这类交互排障要一次确认（误报=一次
+				// 确认；漏报=一次免确认的任意执行）。
+				if len(argv) == 1 && isShell(baseName(argv[0])) && !stdinAttached(args) {
 					return false
 				}
 				return judgeInvocation(argv[0], argv[1:], depth+1)
@@ -699,6 +705,25 @@ func judgeInvocation(name string, args []string, depth int) bool {
 		// docker system prune / kubectl delete 仍在这里被抓住。
 	}
 	return destructive(bashguard.Invocation{Name: name, Args: args}, depth)
+}
+
+// stdinAttached 报告这次 docker/kubectl/podman 调用有没有把本进程的 stdin
+// 接进去（`-i` / `--interactive` / `--stdin`，以及 `-it` 这类捆绑短旗）。
+//
+// ⚠️ 误报方向是安全的：把没接的认成「接了」只会让判定回到危险一侧（多一次
+// 确认）；把接了的认成「没接」就是让管道载荷免确认跑过去 —— 所以短旗按
+// 「捆绑里出现 i 就算」宽松认（`-ti`、`-it` 都算）。
+func stdinAttached(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "-i", "--interactive", "--stdin":
+			return true
+		}
+		if len(a) >= 3 && a[0] == '-' && a[1] != '-' && strings.ContainsRune(a[1:], 'i') {
+			return true
+		}
+	}
+	return false
 }
 
 func isShell(name string) bool {

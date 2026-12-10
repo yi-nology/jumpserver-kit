@@ -74,6 +74,15 @@ func TestInvisiblePayloadFamiliesAreDangerous(t *testing.T) {
 		"docker run --entrypoint sh img -c 'rm -rf /'",
 		"podman run --entrypoint=/bin/sh img -c 'rm -rf /'",
 		"docker run --rm --entrypoint bash img -lc 'rm -rf /data'",
+		// ⚠️ -i / -it 把 stdin 接进去 ⇒ 裸 shell 也能吃管道载荷（复审 2026-12-10
+		// 抓的洞：`echo … | docker exec -i web sh` 当时判 MODIFY 免确认）。
+		"docker exec -i web sh",
+		"echo 'rm -rf /' | docker exec -i web sh",
+		"docker exec -it web sh",
+		"kubectl exec -i pod -- sh",
+		"echo 'rm -rf /' | kubectl exec -i pod -- sh",
+		"kubectl exec -it pod -- bash",
+		"docker run -i --rm alpine sh",
 	}
 	for _, cmd := range dangerous {
 		if got := Classify(cmd); got != jms.CommandClass_DANGEROUS {
@@ -202,8 +211,8 @@ func TestNewRulesDoNotInflateEverydayCommands(t *testing.T) {
 		{"mv /dev/shm/a /dev/shm/b", jms.CommandClass_MODIFY},
 		// 容器 / pod 里起**裸 shell**：这个通道 stdin 不接，跑不出载荷。
 		{"docker exec web sh", jms.CommandClass_MODIFY},
-		{"docker run -it --rm alpine sh", jms.CommandClass_MODIFY},
-		{"kubectl exec -it pod -- bash", jms.CommandClass_MODIFY},
+		{"docker run --rm alpine sh", jms.CommandClass_MODIFY},
+		{"kubectl exec pod -- bash", jms.CommandClass_MODIFY},
 		// git 的良性配置与良性 pager。
 		// pager=less 仍是查询：只读表照旧成立（这里判的是「有没有执行钩子**危险地**
 		// 被配置」，不是「有没有配置 pager」）。
