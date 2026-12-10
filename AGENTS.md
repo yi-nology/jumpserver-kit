@@ -221,16 +221,18 @@ import 注册表，反过来 import 就是环。
 7. **依赖地板跟 latest**（矩阵的 `versions.json` 是准），**但以 `go.mod` 为
    事实**——这一条曾经写着一串过期版本号（pkg v0.31.0 / network v0.6.1 …），
    而 `go.mod` 早已是另一套，下一个 agent 会据此以为「地板已经跟上了」。
-   当前：oekit 的 `pkg` / `concurrency` / `core` / `kitex` / `logx` /
-   `bootstrap` / `metrics` 跟 latest；**`oagentkit/guardx` v0.23.4 与
-   `oagentkit/tools` v0.13.4 是刻意钉住的**，不是忘了升：
-   - tools 从 v0.14.0 起就 `require guardx v0.24.0+` ⇒ **两者绑死，不能单独升**；
-   - guardx v0.24–v0.30 的 logredact 把裸 `keys?` 收进凭据词表（#178），
-     `public_key` / `key_id` / `monkey` / `session` 这些本仓**故意不掩**的
-     键名会被掩掉 ⇒ 留痕不再记录「注册/删了哪把公钥」；v0.30.1 实测还会打穿
-     本仓的 `pkg/redact`（10 红）与 `pkg/audit`（2 红）。详见 CHANGELOG 的两次「钉回」。
-   - ⚠️ 想重新评估：先在**临时副本**里抬 guardx，跑 `pkg/redact` + `pkg/audit`
-     + `script/mutate-audit.py`；**别在同一轮既升级又改 `redact.go`**。
+   当前：**全部组件跟 latest**（v0.17.0 起 `oagentkit/guardx` v0.31.0 +
+   `oagentkit/tools` v0.19.0，此前钉在 v0.23.4 / v0.13.4 的钉子已拔）。
+   - 钉子的由来：guardx v0.25.2+ 的 kv 家族过掩（裸 `keys?`、词可居中、
+     未引号值吃行尾）曾打穿 `pkg/redact`（10 红）与 `pkg/audit`（2 红）。
+   - 拔钉的方式是**在 kit 侧组合规则表**，不是等上游改政策：`Text()` 只跑
+     值形状面（`upstreamDropRules` 退掉 kv 家族 + 裸 `authorization-header`，
+     见 `pkg/redact/redact.go` 的注释与 `upstream_rules_test.go` 的双向钉）；
+     键名面的唯一权威回到本仓词表。上游 #51 明说的设计缝就是给集成方喂自己的
+     `isCredentialKey` 的——本仓的兜底层一直在那个位置上。
+   - ⚠️ 再动 guardx 时：`pkg/redact` + `pkg/audit` + `script/mutate-audit.py`
+     三件必跑；上游**新增**规则会让 `upstream_rules_test.go` 红（保留面钉死了），
+     那是让你重新判词表政策，不是让你改钉测试的期望值。
 
 ⚠️ 改依赖版本要**手改 go.mod 的 require**（本仓不写 `replace`），
 并且 `go mod tidy` 不能跑（它要抓测试专用依赖，沙箱下拿不到）。
@@ -648,8 +650,8 @@ import 注册表，反过来 import 就是环。
   「演练不是拒绝」这条**读法**写在 `pkg/audit`（一处）：上游的 `Refused()` 对
   带 `blocked` 提示的演练也为真，审计要读成「没被拦下，只是没确认」。
 - ⚠️ `would_execute`（这次演练若真跑，会不会跑）**上游早就有了**：
-  `invoke.Outcome.WouldExecute` 自 guardx v0.17.0 起就在（#39/#41），本仓钉的
-  v0.23.4 里也有（`invoke/outcome.go`）。本仓仍在链外带着 `reg.Record.WouldExecute`
+  `invoke.Outcome.WouldExecute` 自 guardx v0.17.0 起就在（#39/#41），当前
+  v0.31.0 的 `invoke/outcome.go` 里也在。本仓仍在链外带着 `reg.Record.WouldExecute`
   不是因为上游没有，而是因为**语义更严**：上游是裸 `bool`，本仓是 `*bool` ——
   「答复里没这一格」与「这一格是 false」是两件事（见 `pkg/render/outcome.go`）。
   收编它要先把「没说」这一格保住，别直接换成裸 bool。

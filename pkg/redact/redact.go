@@ -15,15 +15,123 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/oagentkit/guardx/logredact"
 )
 
 // Text scrubs the credentials out of a string.
+//
+// ⚠️ It composes the upstream rule table, it does not run it whole:
+// guardx v0.25.2 起内置表里有两类规则与仓里的「留痕要能读」政策冲突——
+// (a) `credential-kv` 的未引号值走行尾变体（oagentkit/guardx#177），吃满行尾，
+// changelog 里把「URL query 的 & 后段」列为已知代价——被吃掉的正是留痕
+// 存在的意义（那一行上凭据之后写了什么）；(b) kv 键文法收编了裸 key/keys
+// 与「凭证词可在键的任意段」（guardx#132/#178），`key_id`、`monkey`、
+// `public_key` 因此整值打码——而这个仓刻意排除裸 key，正因为 `key_id`
+// 是「删了哪把钥匙」的事实，不是凭据。两类都是上游刻意的设计（"over-mask
+// 是安全方向的错"），kit 的取舍相反，且两套词表政策在规则过滤之外无处调和
+// ——kv 规则内嵌的是编译好的正则。所以这里的规则表 = 内置表减去 kv 家族
+// 与 authorization-header（裸值吃行尾的同款问题），保留全部值形状面
+// （vendor token 前缀、JWT、长 hex、PEM、userinfo、auth scheme）。
 func Text(s string) string {
-	return logredact.Redact(s)
+	return applyRules(s, scrubRules())
 }
+
+// upstreamDropRules 列出内置规则表里**不跑**的规则名。
+//
+// ⚠️ 这份清单是政策，不是疏漏：
+//   - kv 家族（12 条）与 authorization-header（裸值）——理由见 Text()；
+//     同族里的截断/括号变体一并退（键面用的是上游词表文法，与 kit 词表
+//     政策冲突，整族一起退口径才一致；截断形态由 kit 自己的层兜
+//     ——prose 的值形状认无闭合引号的残段，见 maskProseValue）。
+//   - 保留的 10 条全部是值形状面（凭据体自身的形状锚定），与键名无关
+//     ——键名面的唯一权威是本文件的词表与兜底层。
+//
+// ⚠️ 每个名字必须真实存在于 logredact.Rules()：上游改名/撤规则时钉测试
+// （pkg/redact/upstream_rules_test.go）会叫，届时重新评估政策，不要静默
+// 留洞。同理，上游**新增**规则时保留面会变宽——钉测试也钉住了「保留集
+// = Rules() − drop 集」这个等式本身。
+var upstreamDropRules = map[string]bool{
+	"credential-kv":                         true,
+	"credential-kv-double-quoted":           true,
+	"credential-kv-single-quoted":           true,
+	"credential-kv-double-quoted-truncated": true,
+	"credential-kv-single-quoted-truncated": true,
+	"credential-kv-bracket":                 true,
+	"key-value":                             true,
+	"key-value-double-quoted":               true,
+	"key-value-single-quoted":               true,
+	"key-value-double-quoted-truncated":     true,
+	"key-value-single-quoted-truncated":     true,
+	"key-value-bracket":                     true,
+	"authorization-header":                  true,
+}
+
+// scrubRules 是 Text() 用的规则表：内置表减去 upstreamDropRules。
+//
+// ⚠️ 在包 init 时构建一次（规则里的正则是不可变的，共享指针安全）；
+// init 后不再读上游的 Rules()——上游若在运行期改表（它不会）也不影响本仓。
+// ⚠️ 上游若把保留的规则改成 hint 风格（Style != 字面 Repl），整条规则的
+// 语义 kit 无法套用（MaskHintWith/fullMask 未导出）⇒ 构建 scrubRules 时
+// 把这种规则**连名带姓丢掉**并在保留面里减去，钉测试会叫。宁丢规则，
+// 不留「跑了一半语义」的静默错误。
+var scrubRulesOnce sync.Once
+
+// scrubRules returns the rule table Text() runs with, built once.
+func scrubRules() []logredact.Rule {
+	scrubRulesOnce.Do(func() {
+		builtin := logredact.Rules()
+		out := make([]logredact.Rule, 0, len(builtin))
+		for _, r := range builtin {
+			if upstreamDropRules[r.Name] {
+				continue
+			}
+			if r.Style != logredact.MaskStyleLiteral {
+				// ⚠️ kit 只会套用字面 Repl 规则；hint 风格的语义在未导出
+				// 的 MaskHintWith/fullMask 里，套用等于跑一半语义。丢掉并
+				// 记名，钉测试钉住了保留面。
+				continue
+			}
+			out = append(out, r)
+		}
+		scrubRulesCache = out
+	})
+	return scrubRulesCache
+}
+
+// applyRules 按顺序套用规则表——kit 侧的套用循环。
+//
+// ⚠️ logredact.RedactWith/NewRedactor 是「内置+扩展」并集，没有「只跑子集」
+// 的入口 ⇒ 过滤表只能由 kit 套用。套用语义是上游 applyRule 的同款三分支
+// （nil 跳过 / Guard 豁免 / 字面 Repl），在 v0.31.0 的源码上逐行核对过；
+// 若上游改了 applyRule 的语义（例如 Guard 分支改为不做子串展开），钉测试
+// 盯的是行为（pkg/redact/upstream_rules_test.go 用裸 userinfo 的 Guard
+// 豁免形态钉住 Guard 分支），行为漂移时测试会叫。
+func applyRules(s string, rules []logredact.Rule) string {
+	for _, r := range rules {
+		if r.Re == nil {
+			continue
+		}
+		if r.Guard != nil {
+			s = r.Re.ReplaceAllStringFunc(s, func(m string) string {
+				if !r.Guard(m) {
+					return m // 命中守卫逐次豁免：原样保留（上游同款）
+				}
+				// 命中串 m 恰是 r.Re 逐次命中的完整匹配——在 m 内按 Repl 展开
+				// （$N 引用按 m 的子匹配求值），与上游 applyRule 的 Guard 分支同款。
+				return r.Re.ReplaceAllString(m, r.Repl)
+			})
+			continue
+		}
+		s = r.Re.ReplaceAllString(s, r.Repl)
+	}
+	return s
+}
+
+// scrubRulesCache holds the table built by scrubRules().
+var scrubRulesCache []logredact.Rule
 
 // payloadFields are the argument fields that carry a PAYLOAD rather than a
 // description.
@@ -433,7 +541,13 @@ var scrubRunID = fmt.Sprintf("%x", time.Now().UnixNano())
 // preceded by a backslash" cannot be written in the pattern — the
 // separation is a consequence of the shape, not a constraint on it.)
 var credentialKeyRE = regexp.MustCompile(
-	`(?i)"([a-z0-9_.-]+)"?\s*[:=]\s*(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\]|\\[^"])*"|` + unquotedValueShape + `)`)
+	// ⚠️ 普通引号值的内容类认 `\\.`（反斜杠+任意字符），不是旧版的
+	// `\\[^"]`：guardx v0.31.0 起 kv 家族退场（见 Text() 的注释），带转义
+	// 引号的值（"s3cret\"line2"）由本兜底独力承担——旧内容类在 `\"` 处
+	// 收口、整段失配，随后零宽的裸值分支把键+分隔符吃掉，值原文整段留在
+	// 明文（实测 audit_test 的 s3cret\"line2 夹具红出）。上游同款规则的
+	// 内容类就是 `\\.`，两份对齐。
+	`(?i)"([a-z0-9_.-]+)"?\s*[:=]\s*(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\]|\\.)*"|` + unquotedValueShape + `)`)
 
 // credentialWords are the words a credential key ends with.
 //

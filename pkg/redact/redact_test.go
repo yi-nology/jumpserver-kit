@@ -163,14 +163,16 @@ func TestTheCredentialWordList(t *testing.T) {
 		`{"token_count":5}`, `{"keyword":"x"}`, `{"monkey":"x"}`,
 		`{"keywords":["a","b"]}`, `{"public_key":"ssh-rsa AAA"}`,
 		`{"tokens":"t"}`, `{"session_id":"s"}`,
-		`{"secretary":"bob"}`,
+		`{"secretary":"bob"}`, `{"passwords":"p"}`,
 	}
-	// ⚠️ guardx v0.19 把 password 的复数形态纳入凭证词（oagentkit/guardx#45，
-	// 刻意的 over-mask：bypass 类词尾命中的代价，方向安全）；tokens 仍 innocent。
-	// 两侧都钉住：词表再收紧/放宽时这里会叫。
-	if out := Scrub(`{"passwords":"p"}`); !strings.Contains(out, "****") {
-		t.Errorf("the plural credential word was left clear: %s", out)
-	}
+	// ⚠️ guardx v0.19 曾把 password 的复数形态纳入凭证词（oagentkit/guardx#45），
+	// 本仓当时按「上游过掩、方向安全」验收了它（passwords 被掩、tokens 继续
+	// innocent，两侧都钉过）。v0.17.0 起 kv 家族在 pkg/redact 侧组合掉
+	// （见 redact.go 的 Text()/upstreamDropRules），上游过掩不再到达本仓 ⇒
+	// 词表的唯一权威回到本仓，口径与管理面的答复面一致：**passwords 是事实
+	// 不是凭据**（mgmt 的 TestRedactSecretsKeepsTheFacts 钉着同一份清单——
+	// 两个面共用这一份词表，同一个词在两面要么都是凭据、要么都不是）。
+	// 词表再收紧/放宽时这里会叫。
 	for _, in := range keep {
 		out := Scrub(in)
 		if strings.Contains(out, "****") {

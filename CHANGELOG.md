@@ -71,6 +71,30 @@
     `echo x > $LOG`、`mv app \$BAK/$(date +%F)` 这类**目标动态**的写现在要一次确认
     —— 想免确认就用字面路径。
 
+- **依赖地板全量跟 latest，guardx/tools 的钉子拔掉；脱敏规则表改为 kit 侧组合**
+  （`pkg/redact`；行为变化，按 minor 发）。guardx v0.23.4→v0.31.0、
+  tools v0.13.4→v0.19.0、concurrency v0.44.1→v0.45.0、pkg v0.74.1→v0.76.0
+  （后两者本版内为纯新增，无行为变化；perm gate/invoke/toolfail 的修复随
+  guardx 一并吃到——含 deny 侧命令替换命中、只读档钥匙位次、裸 userinfo 规则）。
+  - **为什么此前钉着**：guardx v0.25.2 起 kv 家族两条政策与本仓冲突——
+    `credential-kv` 的未引号值吃满行尾（guardx#177，changelog 明文把
+    「URL query 的 `&` 后段」列为已知代价），吃掉的正是留痕存在的意义；
+    词表收编裸 `key`/`keys` + 词可居中（#132/#178），`key_id`/`public_key`/
+    `monkey` 这些本仓**故意不掩**的键名被掩。
+  - **拔钉方式**：`Text()` 不再跑整张内置表，改跑「内置表 − kv 家族 − 裸
+    `authorization-header`」（`upstreamDropRules`；`applyRules` 是上游
+    applyRule 的同款三分支，`upstream_rules_test.go` 双向钉住保留面 +
+    Guard 分支行为）。值形状面全部保留（vendor token 前缀、JWT、长 hex、
+    PEM、userinfo、auth scheme、authorization 引号形态）。键名面回到本仓
+    词表——**`passwords` 不再是「必须掩」**：v0.19 对上游复数的验收随
+    过掩一起退役，与管理面答复面（`TestRedactSecretsKeepsTheFacts`）口径一致。
+  - **兜底层补一处**：普通引号值的内容类认 `\\.`（上游同款）——此前带
+    转义引号的值（`"s3cret\"line2"`）靠上游 kv 规则兜住，kv 家族退场后由
+    本仓兜底独力承担，旧内容类在这个形状上整段失配、零宽裸值分支会把
+    键+分隔符吃掉而值原文留在明文（audit 测试实测红出）。
+  - ⚠️ `script/mutate-audit.py` 的变异登记不受影响（97 条锚点全部幸存；
+    地板钉死理由更新为「判词可复现」）。
+
 ### 已知缺口（本轮新登记，**未修**）
 - （`git -c <执行钩子键>=<命令>` 与 `rsync -e/--rsh/--rsync-path` 已在第二轮修掉，见「变更」；
   它们的键表是**白名单**（`gitExecKeys`），认不出的键维持原判定 —— git 新增执行钩子时

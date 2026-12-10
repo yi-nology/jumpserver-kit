@@ -26,14 +26,14 @@ require (
 	github.com/cloudwego/kitex v0.16.4
 	github.com/google/jsonschema-go v0.4.3
 	github.com/modelcontextprotocol/go-sdk v1.8.0
-	github.com/oagentkit/guardx v0.23.4
-	github.com/oagentkit/tools v0.13.4
+	github.com/oagentkit/guardx v0.31.0
+	github.com/oagentkit/tools v0.19.0
 	github.com/oekit/bootstrap v0.9.1
-	github.com/oekit/concurrency v0.44.1
+	github.com/oekit/concurrency v0.45.0
 	github.com/oekit/core v0.23.0
 	github.com/oekit/kitex v0.11.2
 	github.com/oekit/logx v0.15.0
-	github.com/oekit/pkg v0.74.1
+	github.com/oekit/pkg v0.76.0
 	github.com/pquerna/otp v1.5.0
 	golang.org/x/time v0.16.0
 	gopkg.in/yaml.v3 v3.0.1
