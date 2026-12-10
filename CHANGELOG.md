@@ -12,6 +12,11 @@
 ### 新增
 
 ### 修复
+- **配方守卫的断言收紧**（`bypass_test.go`，v0.17.0 发版后补）：守卫原先只判
+  `RequiresConfirmation` ⇒ 配方命令掉成 `UNKNOWN` 时**守卫仍绿**、而 skills 表格里逐条
+  写着 READ/MODIFY（这是复审实测到的盲点，本段初版却写了「已收紧」——实际那次编辑因
+  空格不匹配没落上，2026-12-10 才真改）。现在断言 `cls == READ || cls == MODIFY`；
+  变异已证：把其中一条换成 `export FOO=bar`（判 UNKNOWN）⇒ 当场红。
 
 ## [0.17.0] - 2026-12-10
 ### 变更
@@ -120,13 +125,18 @@
 
 ### 新增
 - **配方的机械守卫**（`pkg/risk/bypass_test.go` 的 `TestTheOpsRecipesNeedNoConfirmation`）：
-  执行面 skills 里写着「不需要 confirm」的 22 条命令（health-check 10 + connectivity 8 +
-  kubectl 4）逐条在测。此前这句话只靠人回查（文档里记了两次回查日期）；现在分类器
+  执行面 skills 里写着「不需要 confirm」的 **25 条**命令（health-check 10 + connectivity 10 +
+  kubectl 5）逐条在测。此前这句话只靠人回查（文档里记了两次回查日期）；现在分类器
   一升级就转红 ⇒ 要么改回去、要么同步改 skills 与 CHANGELOG。
-- **旁路家族的回归测试**（`TestInvisiblePayloadFamiliesAreDangerous`，27 条）与
-  **收窄那一半的对照组**（`TestNarrowingKeepsEverydayWritesAndQueriesUnaffected`）。
-  红绿已验：同一份测试放到 v0.16.1 的 `risk.go` 上跑，**26 条旁路红 + 6 条收窄对照红**
-  （预存误判是 6 条，不是 3 条）。
+- **四组回归测试**（`bypass_test.go`）：旁路家族 `TestInvisiblePayloadFamiliesAreDangerous`
+  （**38 条**）、收窄对照 `TestNarrowingKeepsEverydayWritesAndQueriesUnaffected`（**27 条**）、
+  剥壳与捆绑短旗 `TestWrappedAndBundledFormsAreJudged`（**24 条**）、摩擦对照
+  `TestNewRulesDoNotInflateEverydayCommands`（**17 条**）。
+  红绿已验（2026-12-10 按发版时的测试文件在 v0.16.1 的 `risk.go` 上重测）：**37 条旁路红 +
+  6 条收窄对照红 + 24 条剥壳/捆绑红**；摩擦对照与配方守卫在旧版上**绿** —— 它们防的是
+  本轮自己引入的摩擦，不是旧缺口。
+  ⚠️ 2026-12-10 更正：本段初版写的「22 条 / 27 条 / 26 红」是用例补齐之前量的（26 红测的
+  是 27 条那一版），数字对不上发版时的测试文件 —— 以上为重测真值。
 - **AGENTS.md §4.10**：把「宁枉勿纵」这条判据、以及「判不动的要和同类同档」写进
   agent 契约（此前只散落在 `risk.go` 的注释里）。
 

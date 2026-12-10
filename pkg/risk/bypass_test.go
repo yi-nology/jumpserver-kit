@@ -266,9 +266,12 @@ func TestTheOpsRecipesNeedNoConfirmation(t *testing.T) {
 		"k3s kubectl get nodes",
 	}
 	for _, cmd := range append(append(health, conn...), k8s...) {
-		if cls := Classify(cmd); RequiresConfirmation(cls) {
-			t.Errorf("配方命令 %q 被判成 %s（要确认了）：分类器升级给它加了摩擦，"+
-				"要么改回去，要么同步改 skills 与 CHANGELOG", cmd, cls)
+		// ⚠️ 断言的是「READ 或 MODIFY」，不是「不需要确认」：UNKNOWN 也不要确认，
+		// 而配方表格里逐条写着 READ / MODIFY —— 只判 RequiresConfirmation 的话，
+		// 分类器把某条打回 UNKNOWN 时守卫仍绿、表格却已成谎（复审实测过这个盲点）。
+		if cls := Classify(cmd); cls != jms.CommandClass_READ && cls != jms.CommandClass_MODIFY {
+			t.Errorf("配方命令 %q 被判成 %s（配方表格写的是 READ/MODIFY）：分类器升级给它"+
+				"加了摩擦或改了档，要么改回去，要么同步改 skills 与 CHANGELOG", cmd, cls)
 		}
 	}
 }
