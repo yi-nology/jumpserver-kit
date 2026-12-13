@@ -13,6 +13,23 @@
 
 ### 修复
 
+## [0.17.2] - 2026-12-13
+### 变更
+- **依赖地板：golang.org/x/net 抬到 v0.64.0**（GO-2026-7051 的修复版 ——
+  net/http 的 IDNA 处理过量 CPU 消耗；govulncheck 把它归到本仓依赖面，
+  实测「Found in golang.org/x/net@v0.62.0 / Fixed in v0.64.0」）。
+  ⇒ 消费方 `go get github.com/yi-nology/jumpserver-kit@latest` 随之拿到修了洞的 x/net。
+- **CI 的 govulncheck / lint / test 工具链抬到 go1.27.5**（CI 侧改动，不改消费方地板）：
+  GO-2026-7051 / 7052 / 7049 / 6859 是**标准库**那一批（net/http、
+  net/http/internal/http2、encoding/json、crypto/x509、crypto/tls、net/textproto），
+  修复版在 go1.27.5。⚠️ go.mod 的 `go 1.27.0` **不动** —— 不抬消费方的 Go 地板。
+
+### 已知缺口（本轮新登记，**未修**）
+
+### 新增
+
+### 修复
+
 ## [0.17.1] - 2026-12-10
 ### 变更
 - **`docker`/`kubectl exec -i` 的裸 shell 改判危险**（收窄复审 2026-12-10 抓的真漏报）：
