@@ -31,9 +31,9 @@ require (
 	github.com/oekit/bootstrap v0.9.2
 	github.com/oekit/concurrency v0.51.0
 	github.com/oekit/core v0.23.1
-	github.com/oekit/kitex v0.11.3
+	github.com/oekit/kitex v0.12.0
 	github.com/oekit/logx v0.15.1
-	github.com/oekit/pkg v0.82.0
+	github.com/oekit/pkg v0.84.0
 	github.com/pquerna/otp v1.5.0
 	golang.org/x/time v0.16.0
 	gopkg.in/yaml.v3 v3.0.1
@@ -81,7 +81,7 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 // indirect
 	google.golang.org/grpc v1.85.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
