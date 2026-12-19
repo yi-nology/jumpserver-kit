@@ -25,7 +25,7 @@ require (
 	github.com/cloudwego/gopkg v0.2.1
 	github.com/cloudwego/kitex v0.16.4
 	github.com/google/jsonschema-go v0.4.3
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/oagentkit/guardx v0.31.0
 	github.com/oagentkit/tools v0.19.0
 	github.com/oekit/bootstrap v0.9.2

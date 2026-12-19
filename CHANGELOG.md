@@ -6,6 +6,11 @@
 ## [Unreleased]
 
 ### 变更
+- **MCP Go SDK `v1.8.0` → `v1.9.1`**（同步 `script/restore-go-modcache.sh`）：
+  支持协商 `2026-07-28` 协议修订；收紧 JSON-RPC 错误码（handler 未带码错误回 `-32603`、
+  初始化前请求回 `-32600`）、HTTP 重定向仅同源、`StructuredContent` 数字保精度
+  （`json.Number`），并包含 `v1.9.1` 对 `3.0` / `1e2` 整数入参反序列化回归的修复。
+  全部既有测试（含 `-race`）零改动通过。
 
 ### 已知缺口（本轮新登记，**未修**）
 
