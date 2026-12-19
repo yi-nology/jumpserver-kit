@@ -10,8 +10,16 @@
 ### 已知缺口（本轮新登记，**未修**）
 
 ### 新增
+- `script/test_check_tool_docs.py`：工具表守卫自测（带注释标记块、坏标记 fail-closed、
+  `--count` 对账），接入 CI `test` job。
 
 ### 修复
+- **`check_tool_docs.py` 静默漏检带括号说明的标记块**：`<!-- tools:exec（…） -->`
+  此前不匹配正则，整块被跳过还报绿（执行面 README 因此漏了 `jmsx_pool_status`）。
+  现在支持全/半角括号说明；无法识别的标记与开闭块名不一致直接报错；`--count`
+  先与注册表实际工具数对账，不再只在块内空转。
+- `SECURITY.md` 写清两个服务默认共写 `~/.local/state/jumpserver-mgmt/audit`，且
+  `service` 列不区分多堡垒机实例。
 
 ## [0.17.2] - 2026-12-13
 ### 变更

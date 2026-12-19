@@ -103,6 +103,10 @@ jobs:
         working-directory: kit
         run: go test -v -race -coverprofile=coverage.out ./...
 
+      - name: Test the tool-docs checker itself
+        working-directory: kit
+        run: python3 script/test_check_tool_docs.py
+
       - name: Upload coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
