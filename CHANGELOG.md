@@ -10,6 +10,12 @@
 ### 已知缺口（本轮新登记，**未修**）
 
 ### 新增
+- **`pkg/integrations`**：客户端接入安装器（`install`：ZCode / MiniMax / CodeBuddy / Qoder / MiMo）
+  与插件/技能包构建器（`build`、`octop`）的共用 Go 实现（纯标准库，零 Python 依赖）。
+  收编原先在两个服务仓各存一份、几乎逐字重复的 `install.py` / `build.py` / `octop/build.py`：
+  保留 dry-run 脱敏预览、`.bak-<UTC>` 0600 备份、原子替换、保留符号链接、同传输合并
+  env/headers、拒写非法 JSON / 含注释 JSONC、MiMo 版本化运行目录与扩展登记、Octop 压缩包
+  体积/成员/压缩比上限与符号链接拒绝。原 24 个 Python 用例全部翻成 Go 表驱动测试并补充边界用例。
 
 ### 修复
 
