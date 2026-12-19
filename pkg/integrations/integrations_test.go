@@ -542,7 +542,7 @@ func setupRepoFixture(t *testing.T, base string, withExpert bool) string {
 	writeFile(t, filepath.Join(root, "integrations/codebuddy/plugin/mcp.json"), "{\"mcpServers\":{\"jms-exec\":{\"command\":\"__BINARY__\"}}}")
 	if withExpert {
 		expertDir := filepath.Join(root, "integrations", "octop", "expert")
-		writeFile(t, filepath.Join(expertDir, "manifest.json"), "{\"id\":\"jumpserver-ops\",\"version\":\"1.0.0\",\"label\":\"堡垒机运维\",\"description\":\"ops\"}")
+		writeFile(t, filepath.Join(expertDir, "manifest.json"), "{\"id\":\"jumpserver-ops\",\"version\":\"1.0.0\",\"label\":{\"zh\":\"堡垒机运维\",\"en\":\"Ops\"},\"description\":{\"zh\":\"运维\",\"en\":\"ops\"}}")
 		for _, f := range []string{"SOUL.md", "IDENTITY.md", "USER.md"} {
 			writeFile(t, filepath.Join(expertDir, f), "# "+f+"\n")
 		}

@@ -130,7 +130,8 @@ func BuildOctop(opts OctopOptions) error {
 		return fmt.Errorf("parse expert manifest: %w", err)
 	}
 	for _, k := range []string{"id", "version", "label", "description"} {
-		if s, _ := expert[k].(string); s == "" {
+		// id/version 为非空字符串；label/description 为 {"zh": ..., "en": ...} 双语对象。
+		if v, ok := expert[k]; !ok || v == nil || v == "" {
 			return fmt.Errorf("expert/manifest.json 缺 %s", k)
 		}
 	}
