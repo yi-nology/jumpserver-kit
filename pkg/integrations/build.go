@@ -127,6 +127,20 @@ func Build(opts BuildOptions) error {
 	if err := addDir(minimaxDir, "minimax", "skills"); err != nil {
 		return err
 	}
+	mimoDir, err := buildMimo(out, opts.Root, binary, opts.Manifest)
+	if err != nil {
+		return err
+	}
+	if err := addDir(mimoDir, "mimo", "plugin"); err != nil {
+		return err
+	}
+	shelfDir, err := buildMimoShelf(out, opts.Root, opts.Manifest)
+	if err != nil {
+		return err
+	}
+	if err := addDir(shelfDir, "mimo-shelf", "plugin-submit"); err != nil {
+		return err
+	}
 	for _, client := range []string{"workbuddy", "doubao-work"} {
 		for _, skill := range opts.Manifest.Skills {
 			zipPath := filepath.Join(out, client, skill+".zip")
@@ -256,7 +270,73 @@ func buildCodebuddyMarket(out, root, binary, plugin string, m *Manifest) (string
 	return market, nil
 }
 
+func mimoPluginID(m *Manifest) string {
+	if m.Mimo.PluginID != "" {
+		return m.Mimo.PluginID
+	}
+	return m.BinaryName
+}
+
+// buildMimo assembles the local MiMo Desktop plugin (binary path stamped in).
+func buildMimo(out, root, binary string, m *Manifest) (string, error) {
+	dest := filepath.Join(out, "mimo", mimoPluginID(m))
+	if err := copyTree(filepath.Join(root, "integrations", "mimo", "plugin"), dest, false); err != nil {
+		return "", err
+	}
+	if err := copyManifestSkills(root, m.Skills, filepath.Join(dest, "skills")); err != nil {
+		return "", err
+	}
+	if err := stampBinaryPlaceholder(filepath.Join(dest, "mimo-plugin.json"), binary); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+// buildMimoShelf assembles the official MiMo shelf submission material:
+// unstamped manifest.json + deterministic skill zip (no local paths injected).
+func buildMimoShelf(out, root string, m *Manifest) (string, error) {
+	id := mimoPluginID(m)
+	shelfRoot := filepath.Join(out, "mimo-shelf")
+	dest := filepath.Join(shelfRoot, "plugins", id)
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return "", fmt.Errorf("mkdir mimo-shelf: %w", err)
+	}
+	templatePath := filepath.Join(root, "integrations", "mimo", "plugin", "mimo-plugin.json")
+	raw, err := os.ReadFile(templatePath)
+	if err != nil {
+		return "", fmt.Errorf("read mimo-plugin.json: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "manifest.json"), raw, 0o644); err != nil {
+		return "", fmt.Errorf("write shelf manifest.json: %w", err)
+	}
+	var meta struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil || meta.Version == "" {
+		return "", fmt.Errorf("mimo-plugin.json 缺 version")
+	}
+	stage := filepath.Join(shelfRoot, ".stage", id)
+	if err := copyTree(filepath.Join(root, "integrations", "mimo", "plugin"), stage, false); err != nil {
+		return "", err
+	}
+	if err := copyManifestSkills(root, m.Skills, filepath.Join(stage, "skills")); err != nil {
+		return "", err
+	}
+	zipPath := filepath.Join(dest, fmt.Sprintf("%s-%s.zip", id, meta.Version))
+	if err := zipDirDeterministic(stage, "", zipPath); err != nil {
+		return "", err
+	}
+	if err := os.RemoveAll(filepath.Join(shelfRoot, ".stage")); err != nil {
+		return "", fmt.Errorf("clean shelf stage: %w", err)
+	}
+	return shelfRoot, nil
+}
+
 func zipSingleSkill(srcDir, skill, zipPath string) error {
+	return zipDirDeterministic(srcDir, skill, zipPath)
+}
+
+func zipDirDeterministic(srcDir, prefix, zipPath string) error {
 	var files []string
 	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -288,7 +368,11 @@ func zipSingleSkill(srcDir, skill, zipPath string) error {
 		if err != nil {
 			return err
 		}
-		if err := writeZipEntry(zw, path, skill+"/"+filepath.ToSlash(rel), zipEpoch); err != nil {
+		arc := filepath.ToSlash(rel)
+		if prefix != "" {
+			arc = prefix + "/" + arc
+		}
+		if err := writeZipEntry(zw, path, arc, zipEpoch); err != nil {
 			return err
 		}
 	}

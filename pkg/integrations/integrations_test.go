@@ -435,20 +435,33 @@ func TestBuildOutputsAndForeignDirGuard(t *testing.T) {
 			t.Fatalf("sha256 mismatch for %s", m["path"])
 		}
 	}
-	for _, skillZip := range []string{"workbuddy/jms-exec-ops.zip", "doubao-work/jms-exec-ops.zip"} {
-		zr, err := zip.OpenReader(filepath.Join(out, skillZip))
+	localMimo := readJSON(t, filepath.Join(out, "mimo", "jumpserver-exec", "mimo-plugin.json"))
+	absBin, _ := filepath.Abs(bin)
+	if !strings.Contains(string(mustJSON(t, localMimo)), absBin) {
+		t.Fatal("local mimo-plugin.json was not stamped with the binary path")
+	}
+	shelfRaw, err := os.ReadFile(filepath.Join(out, "mimo-shelf", "plugins", "jumpserver-exec", "manifest.json"))
+	if err != nil || !bytes.Contains(shelfRaw, []byte("__BINARY__")) {
+		t.Fatalf("shelf manifest.json must keep __BINARY__ placeholder: %v", err)
+	}
+	for zipPath, wantEntry := range map[string]string{
+		"workbuddy/jms-exec-ops.zip":                                   "jms-exec-ops/SKILL.md",
+		"doubao-work/jms-exec-ops.zip":                                 "jms-exec-ops/SKILL.md",
+		"mimo-shelf/plugins/jumpserver-exec/jumpserver-exec-1.0.0.zip": "skills/jms-exec-ops/SKILL.md",
+	} {
+		zr, err := zip.OpenReader(filepath.Join(out, zipPath))
 		if err != nil {
 			t.Fatal(err)
 		}
 		found := false
 		for _, f := range zr.File {
-			if f.Name == "jms-exec-ops/SKILL.md" {
+			if f.Name == wantEntry {
 				found = true
 			}
 		}
 		zr.Close()
 		if !found {
-			t.Fatalf("%s missing SKILL.md", skillZip)
+			t.Fatalf("%s missing %s", zipPath, wantEntry)
 		}
 	}
 
@@ -500,6 +513,15 @@ func TestOctopBuildSkillOnlyAndExpert(t *testing.T) {
 	}
 }
 
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 // setupRepoFixture builds a minimal repo tree with one skill and Octop templates.
 func setupRepoFixture(t *testing.T, base string, withExpert bool) string {
 	t.Helper()
@@ -508,7 +530,7 @@ func setupRepoFixture(t *testing.T, base string, withExpert bool) string {
 	pluginDir := filepath.Join(root, "integrations", "octop", "plugin")
 	writeFile(t, filepath.Join(pluginDir, "plugin.yaml"), "id: jumpserver-ops\nversion: 1.0.0\nkind: skill\nentry: main.py\nname: 堡垒机运维\n")
 	writeFile(t, filepath.Join(pluginDir, "main.py"), "def setup(ctx):\n    pass\n")
-	writeFile(t, filepath.Join(root, "integrations", "mimo", "plugin", "mimo-plugin.json"), "{\"id\":\"jumpserver-exec\",\"version\":\"1.0.0\"}")
+	writeFile(t, filepath.Join(root, "integrations", "mimo", "plugin", "mimo-plugin.json"), "{\"id\":\"jumpserver-exec\",\"version\":\"1.0.0\",\"command\":[\"__BINARY__\"]}")
 	for _, p := range []string{
 		"integrations/zcode/plugin/.zcode-plugin/plugin.json",
 		"integrations/zcode/plugin/.claude-plugin/plugin.json",
