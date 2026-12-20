@@ -6,6 +6,19 @@
 ## [Unreleased]
 
 ### 变更
+- **全量升级依赖地板**（`go get -u ./...`，17 个模块）：
+  - `oagentkit/guardx` `v0.31.0` → `v0.34.0`：permgate 派发器解包词法面单源化
+    （`UnwrapDispatch`），补上 `sudo bash -c 'rm -rf /'` 等前缀派发链 / 选项间夹裸参数
+    的内层段可见性（deny 更拦、allow 更严，均取保守侧）；
+  - `oagentkit/tools` `v0.19.0` → `v0.21.0`：`bashguard` 解包委托 `permgate` 单源
+    （本仓仅用 `bashguard`，不涉及 `cmdpolicy.New` 空规则集 BREAKING）；
+  - `mvdan.cc/sh/v3` `v3.14.1` → `v3.15.0`：syntax 解析加固（本仓仅用 `syntax` AST，
+    不涉及 `interp` 两项行为变更）；
+  - `google/jsonschema-go` `v0.4.3` → `v0.4.4`：`$ref` 循环报错替代栈溢出、正确分类
+    `json.Number`（配合 go-sdk v1.9.1）、`$ref` 默认值解析修复；
+  - 间接依赖同步抬升：`x/net v0.65.0` / `x/sys v0.51.0` / `x/text v0.45.0` /
+    `x/arch v0.34.0` / `sonic v1.16.0` / `dynamicgo v0.9.3` / `gjson v1.21.3` 等，
+    同步 `script/restore-go-modcache.sh`（59 个模块）。
 
 ### 已知缺口（本轮新登记，**未修**）
 
