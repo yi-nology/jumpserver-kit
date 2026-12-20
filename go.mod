@@ -33,7 +33,7 @@ require (
 	github.com/oekit/core v0.23.1
 	github.com/oekit/kitex v0.12.0
 	github.com/oekit/logx v0.15.1
-	github.com/oekit/pkg v0.84.0
+	github.com/oekit/pkg v0.85.0
 	github.com/pquerna/otp v1.5.0
 	golang.org/x/time v0.16.0
 	gopkg.in/yaml.v3 v3.0.1
