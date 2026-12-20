@@ -29,7 +29,7 @@ require (
 	github.com/oagentkit/guardx v0.34.0
 	github.com/oagentkit/tools v0.21.0
 	github.com/oekit/bootstrap v0.9.2
-	github.com/oekit/concurrency v0.51.0
+	github.com/oekit/concurrency v0.52.0
 	github.com/oekit/core v0.23.1
 	github.com/oekit/kitex v0.12.1
 	github.com/oekit/logx v0.16.0
