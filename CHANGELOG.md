@@ -6,6 +6,15 @@
 ## [Unreleased]
 
 ### 变更
+
+### 已知缺口（本轮新登记，**未修**）
+
+### 新增
+
+### 修复
+
+## [0.20.0] - 2026-12-20
+### 变更
 - **全量升级依赖地板**（`go get -u ./...`，17 个模块）：
   - `oagentkit/guardx` `v0.31.0` → `v0.34.0`：permgate 派发器解包词法面单源化
     （`UnwrapDispatch`），补上 `sudo bash -c 'rm -rf /'` 等前缀派发链 / 选项间夹裸参数
@@ -19,13 +28,6 @@
   - 间接依赖同步抬升：`x/net v0.65.0` / `x/sys v0.51.0` / `x/text v0.45.0` /
     `x/arch v0.34.0` / `sonic v1.16.0` / `dynamicgo v0.9.3` / `gjson v1.21.3` 等，
     同步 `script/restore-go-modcache.sh`（59 个模块）。
-
-### 已知缺口（本轮新登记，**未修**）
-
-### 新增
-
-### 修复
-
 ## [0.19.1] - 2026-12-20
 ### 变更
 - **依赖地板追平**：`oekit/pkg` `v0.82.0` → `v0.84.0`、`oekit/kitex` → `v0.12.0`（含 genproto rpc 新伪版本），同步 `script/restore-go-modcache.sh`；无业务行为变化。
