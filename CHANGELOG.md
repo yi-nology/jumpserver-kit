@@ -6,6 +6,15 @@
 ## [Unreleased]
 
 ### 变更
+
+### 已知缺口（本轮新登记，**未修**）
+
+### 新增
+
+### 修复
+
+## [0.20.2] - 2026-12-20
+### 变更
 - **`github.com/oekit/pkg` `v0.84.0` → `v0.85.0`**（依赖地板追平；同步 `script/restore-go-modcache.sh`）。
 - **jmsapi 分页遍历合并为单一 walker**：`listAll` 与 `listAllCounted` 两份几乎逐字重复的
   分页循环合并为 `listAll(ctx, path, extra, counted)`（`ListAll` / `ListAllQuery` /
@@ -17,13 +26,6 @@
   单份（`jmsapi.go` 754 → 729 行）；行为与错误文案不变。
 - staticcheck 清零：简化 `pkg/arch/verdict.go`（S1011）；`pkg/audit/audit_test.go`
   补上被丢弃的过滤后 `total` 断言（应为 2）。
-
-### 已知缺口（本轮新登记，**未修**）
-
-### 新增
-
-### 修复
-
 ## [0.20.1] - 2026-12-20
 ### 变更
 - **`google.golang.org/grpc` `v1.85.0` → `v1.86.0`**（含 `genproto/googleapis/api` 对齐）：修 `ServeHTTP` 无界缓冲安全问题、`v1.85.0` `ClientConn.Close()` 挂死回归、RLS 缓存键冲突与多处 xDS 溢出/panic；gzip 解压提速约 30%，流式 RPC 去掉每调用监控 goroutine，HTTP/2 控制缓冲改环形缓冲；同步 `script/restore-go-modcache.sh`。
