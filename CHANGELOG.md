@@ -6,6 +6,7 @@
 ## [Unreleased]
 
 ### 变更
+- **`google.golang.org/grpc` `v1.85.0` → `v1.86.0`**（含 `genproto/googleapis/api` 对齐）：修 `ServeHTTP` 无界缓冲安全问题、`v1.85.0` `ClientConn.Close()` 挂死回归、RLS 缓存键冲突与多处 xDS 溢出/panic；gzip 解压提速约 30%，流式 RPC 去掉每调用监控 goroutine，HTTP/2 控制缓冲改环形缓冲；同步 `script/restore-go-modcache.sh`。
 
 ### 已知缺口（本轮新登记，**未修**）
 
