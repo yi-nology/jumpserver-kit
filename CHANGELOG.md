@@ -6,7 +6,6 @@
 ## [Unreleased]
 
 ### 变更
-- **依赖地板追平**：`oekit/pkg` `v0.82.0` → `v0.84.0`、`oekit/kitex` → `v0.12.0`（含 genproto rpc 新伪版本），同步 `script/restore-go-modcache.sh`；无业务行为变化。
 
 ### 已知缺口（本轮新登记，**未修**）
 
@@ -14,6 +13,9 @@
 
 ### 修复
 
+## [0.19.1] - 2026-12-20
+### 变更
+- **依赖地板追平**：`oekit/pkg` `v0.82.0` → `v0.84.0`、`oekit/kitex` → `v0.12.0`（含 genproto rpc 新伪版本），同步 `script/restore-go-modcache.sh`；无业务行为变化。
 ## [0.19.0] - 2026-12-20
 ### 新增
 - **`pkg/integrations`**：客户端接入安装器（`install`：ZCode / MiniMax / CodeBuddy / Qoder / MiMo）
