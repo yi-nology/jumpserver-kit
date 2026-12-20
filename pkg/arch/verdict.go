@@ -282,11 +282,7 @@ func schemaCall(fun ast.Expr) (string, []ast.Expr) {
 		if !ok || pkg.Name != "render" {
 			return "", nil
 		}
-		args := make([]ast.Expr, 0, len(f.Indices))
-		for _, idx := range f.Indices {
-			args = append(args, idx)
-		}
-		return sel.Sel.Name, args
+		return sel.Sel.Name, append([]ast.Expr{}, f.Indices...)
 	}
 	return "", nil
 }

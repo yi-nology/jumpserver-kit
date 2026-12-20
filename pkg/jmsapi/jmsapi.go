@@ -315,6 +315,79 @@ func (c *Client) readRetry(method string) retry.Config {
 	}
 }
 
+// staleBearer reports whether err is a 401 from a refreshable Bearer login
+// credential.
+//
+// It is NOT stale when: the credential is a PrivateToken (never expires; a
+// 401 means the token itself is wrong — repeating does not fix that), or the
+// credential could not be OBTAINED at all (repeating would run the whole
+// login and the MFA challenge again, and the error the caller finally sees
+// would be the second failure's — which hides the first one's cause).
+//
+// Whether repeating is SAFE is a separate question and the caller's to
+// answer: only a READ is ever repeated (see attempt's doc).
+func (c *Client) staleBearer(err error) bool {
+	if err == nil || c.Token != "" {
+		return false
+	}
+	var credErr *CredentialError
+	if errors.As(err, &credErr) {
+		return false
+	}
+	var apiErr *errs.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized
+}
+
+// withBearerRefresh runs op once; when it fails with a stale-Bearer 401 it
+// invalidates the cached Bearer and runs op once more.
+func withBearerRefresh[T any](c *Client, op func() (T, error)) (T, error) {
+	v, err := op()
+	if err == nil || !c.staleBearer(err) {
+		return v, err
+	}
+	c.invalidateBearer()
+	return op()
+}
+
+// authedGet starts a GET carrying the credential's Authorization header and
+// waits for the rate limiter — the shared front half of the two binary
+// reads. The caller closes resp.Body.
+func (c *Client) authedGet(ctx context.Context, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", c.apiURL(path), nil)
+	if err != nil {
+		return nil, err
+	}
+	auth, err := c.authorization(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	if c.limiter != nil {
+		if err := c.limiter.Wait(ctx); err != nil {
+			return nil, err
+		}
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("call GET %s: %w", path, err)
+	}
+	return resp, nil
+}
+
+// apiError is the status error every call path reports: the server's words
+// (bounded) plus its Retry-After advice.
+func apiError(method, path string, resp *http.Response, body string) *errs.APIError {
+	return &errs.APIError{
+		Status:     resp.StatusCode,
+		Method:     method,
+		Path:       path,
+		Body:       Truncate(body, 400),
+		RetryAfter: retryAfter(resp),
+	}
+}
+
 // GetBinary fetches a body that is NOT JSON — a replay archive, a rendered
 // report — with the same credential, limiter and Bearer refresh as the JSON
 // calls.
@@ -332,26 +405,9 @@ func (c *Client) readRetry(method string) retry.Config {
 func (c *Client) GetBinary(ctx context.Context, path string) ([]byte, error) {
 	var raw []byte
 	err := retry.Do(ctx, c.readRetry("GET"), func(attempt int) error {
-		b, err := c.doBinaryOnce(ctx, path)
-		if err == nil {
-			raw = b
-			return nil
-		}
-		if c.Token != "" {
-			return err
-		}
-		// Same reasoning as attempt: only a stale-credential 401 on a read
-		// is worth repeating, and only once.
-		var credErr *CredentialError
-		if errors.As(err, &credErr) {
-			return err
-		}
-		var apiErr *errs.APIError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
-			return err
-		}
-		c.invalidateBearer()
-		b, err = c.doBinaryOnce(ctx, path)
+		b, err := withBearerRefresh(c, func() ([]byte, error) {
+			return c.doBinaryOnce(ctx, path)
+		})
 		if err == nil {
 			raw = b
 		}
@@ -375,26 +431,9 @@ func (c *Client) GetBinary(ctx context.Context, path string) ([]byte, error) {
 func (c *Client) GetBinaryTo(ctx context.Context, path string, w io.Writer) (int64, error) {
 	var n int64
 	err := retry.Do(ctx, c.readRetry("GET"), func(attempt int) error {
-		written, err := c.doBinaryToOnce(ctx, path, w)
-		if err == nil {
-			n = written
-			return nil
-		}
-		if c.Token != "" {
-			return err
-		}
-		// Same reasoning as GetBinary: only a stale-credential 401 on a
-		// read is worth repeating, and only once.
-		var credErr *CredentialError
-		if errors.As(err, &credErr) {
-			return err
-		}
-		var apiErr *errs.APIError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
-			return err
-		}
-		c.invalidateBearer()
-		written, err = c.doBinaryToOnce(ctx, path, w)
+		written, err := withBearerRefresh(c, func() (int64, error) {
+			return c.doBinaryToOnce(ctx, path, w)
+		})
 		if err == nil {
 			n = written
 		}
@@ -407,38 +446,16 @@ func (c *Client) GetBinaryTo(ctx context.Context, path string, w io.Writer) (int
 // own header (Token or the refreshed Bearer), the limiter, an honest status
 // error — and, on success, the body piped into w instead of a []byte.
 func (c *Client) doBinaryToOnce(ctx context.Context, path string, w io.Writer) (int64, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", c.apiURL(path), nil)
+	resp, err := c.authedGet(ctx, path)
 	if err != nil {
 		return 0, err
-	}
-	auth, err := c.authorization(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
-	if c.limiter != nil {
-		if err := c.limiter.Wait(ctx); err != nil {
-			return 0, err
-		}
-	}
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("call GET %s: %w", path, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		// Read (a bounded slice of) the error body so the APIError carries
 		// the server's words; nothing has gone into w yet.
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
-		return 0, &errs.APIError{
-			Status:     resp.StatusCode,
-			Method:     "GET",
-			Path:       path,
-			Body:       Truncate(string(raw), 400),
-			RetryAfter: retryAfter(resp),
-		}
+		return 0, apiError("GET", path, resp, string(raw))
 	}
 	return io.Copy(w, resp.Body)
 }
@@ -447,25 +464,9 @@ func (c *Client) doBinaryToOnce(ctx context.Context, path string, w io.Writer) (
 // (Token or the refreshed Bearer), the limiter, and an honest status error —
 // the body is not decoded as anything.
 func (c *Client) doBinaryOnce(ctx context.Context, path string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", c.apiURL(path), nil)
+	resp, err := c.authedGet(ctx, path)
 	if err != nil {
 		return nil, err
-	}
-	auth, err := c.authorization(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
-	if c.limiter != nil {
-		if err := c.limiter.Wait(ctx); err != nil {
-			return nil, err
-		}
-	}
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("call GET %s: %w", path, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
@@ -473,13 +474,7 @@ func (c *Client) doBinaryOnce(ctx context.Context, path string) ([]byte, error) 
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, &errs.APIError{
-			Status:     resp.StatusCode,
-			Method:     "GET",
-			Path:       path,
-			Body:       Truncate(string(raw), 400),
-			RetryAfter: retryAfter(resp),
-		}
+		return nil, apiError("GET", path, resp, string(raw))
 	}
 	return raw, nil
 }
@@ -506,27 +501,13 @@ func (c *Client) doBinaryOnce(ctx context.Context, path string) ([]byte, error) 
 // A PrivateToken is not refreshed: it does not expire, and a 401 with one
 // means the token itself is wrong — which repeating does not fix.
 func (c *Client) attempt(ctx context.Context, method, path string, query url.Values, body, out any) error {
-	err := c.doOnce(ctx, method, path, query, body, out)
-	if err == nil || c.Token != "" {
-		return err
-	}
-	// A credential that could not be OBTAINED is not a stale credential:
-	// repeating the call would run the whole login (and the MFA challenge)
-	// again, and the error the caller finally sees would be the second
-	// failure's — which hides the first one's cause.
-	var credErr *CredentialError
-	if errors.As(err, &credErr) {
-		return err
-	}
 	if !IsReadMethod(method) {
-		return err
+		return c.doOnce(ctx, method, path, query, body, out)
 	}
-	var apiErr *errs.APIError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
-		return err
-	}
-	c.invalidateBearer()
-	return c.doOnce(ctx, method, path, query, body, out)
+	_, err := withBearerRefresh(c, func() (struct{}, error) {
+		return struct{}{}, c.doOnce(ctx, method, path, query, body, out)
+	})
+	return err
 }
 
 // IsReadMethod reports whether an HTTP method only reads.
@@ -619,13 +600,7 @@ func (c *Client) doOnce(ctx context.Context, method, path string, query url.Valu
 		return err
 	}
 	if resp.StatusCode >= 400 {
-		return &errs.APIError{
-			Status:     resp.StatusCode,
-			Method:     method,
-			Path:       path,
-			Body:       Truncate(string(raw), 400),
-			RetryAfter: retryAfter(resp),
-		}
+		return apiError(method, path, resp, string(raw))
 	}
 	if out == nil {
 		return nil

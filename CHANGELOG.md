@@ -7,6 +7,16 @@
 
 ### 变更
 - **`github.com/oekit/pkg` `v0.84.0` → `v0.85.0`**（依赖地板追平；同步 `script/restore-go-modcache.sh`）。
+- **jmsapi 分页遍历合并为单一 walker**：`listAll` 与 `listAllCounted` 两份几乎逐字重复的
+  分页循环合并为 `listAll(ctx, path, extra, counted)`（`ListAll` / `ListAllQuery` /
+  `ListAllCounted` 共用）：首次页降级、重复 id 防死循环、服务端 count 截止与中途错误文案只留一处；
+  `list.go` 240 → 185 行。
+- **jmsapi 请求构建与 401 刷新去重**：抽出 `staleBearer` / `withBearerRefresh` /
+  `authedGet` / `apiError` 共用助手，三份「401 刷新 Bearer 重试一次」与
+  `doOnce` / `doBinaryOnce` / `doBinaryToOnce` 的请求构建、状态错误构造合并为
+  单份（`jmsapi.go` 754 → 729 行）；行为与错误文案不变。
+- staticcheck 清零：简化 `pkg/arch/verdict.go`（S1011）；`pkg/audit/audit_test.go`
+  补上被丢弃的过滤后 `total` 断言（应为 2）。
 
 ### 已知缺口（本轮新登记，**未修**）
 

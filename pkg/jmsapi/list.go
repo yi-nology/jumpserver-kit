@@ -29,7 +29,8 @@ import (
 //   - an endpoint that ignores offset would otherwise be paged forever, so a
 //     row that has already been seen ends the walk.
 func (c *Client) ListAll(ctx context.Context, path string) ([]map[string]any, error) {
-	return c.listAll(ctx, path, nil)
+	rows, _, err := c.listAll(ctx, path, nil, false)
+	return rows, err
 }
 
 // ListAllQuery reads every row of a list endpoint, narrowed by a query.
@@ -38,7 +39,8 @@ func (c *Client) ListAll(ctx context.Context, path string) ([]map[string]any, er
 // usually has: the parameters are values, not a string to be concatenated
 // onto a path.
 func (c *Client) ListAllQuery(ctx context.Context, path string, query url.Values) ([]map[string]any, error) {
-	return c.listAll(ctx, path, query)
+	rows, _, err := c.listAll(ctx, path, query, false)
+	return rows, err
 }
 
 // ListAllCounted reads every row of a list endpoint and reports the total
@@ -59,10 +61,31 @@ func (c *Client) ListAllQuery(ctx context.Context, path string, query url.Values
 // The count is the one the server reported for the FILTERED collection, so
 // it is the number the local filter is measured against.
 func (c *Client) ListAllCounted(ctx context.Context, path string, query url.Values) ([]map[string]any, int, error) {
-	return c.listAllCounted(ctx, path, query)
+	return c.listAll(ctx, path, query, true)
 }
 
-func (c *Client) listAllCounted(ctx context.Context, path string, extra url.Values) ([]map[string]any, int, error) {
+// cloneValues copies a query so a walk can add its own parameters without
+// touching the caller's map.
+func cloneValues(v url.Values) url.Values {
+	out := make(url.Values, len(v)+2)
+	for k, vs := range v {
+		out[k] = vs
+	}
+	return out
+}
+
+// listAll is the one walker behind ListAll, ListAllQuery and ListAllCounted.
+//
+// The two public shapes share this body on purpose: the rules that make a
+// walk "all rows" rather than "the first page, silently" (merged query,
+// first-page fallback, repeated-id loop guard, the server's own count as a
+// stop condition, mid-walk error wording) are subtle and easy to let drift
+// between two copies.
+//
+// counted selects the counted semantics: the server's EnvelopeCount is
+// tracked and, when positive, ends the walk once every row it reports has
+// been read.
+func (c *Client) listAll(ctx context.Context, path string, extra url.Values, counted bool) ([]map[string]any, int, error) {
 	const page = 1000
 	var out []map[string]any
 	seen := map[string]bool{}
@@ -82,10 +105,7 @@ func (c *Client) listAllCounted(ctx context.Context, path string, extra url.Valu
 		prefix[k] = vs
 	}
 	for offset := 0; ; offset += page {
-		q := url.Values{}
-		for k, vs := range prefix {
-			q[k] = vs
-		}
+		q := cloneValues(prefix)
 		q.Set("page_size", convert.AnyToStr(page))
 		q.Set("limit", convert.AnyToStr(page))
 		if offset > 0 {
@@ -94,20 +114,19 @@ func (c *Client) listAllCounted(ctx context.Context, path string, extra url.Valu
 		var raw json.RawMessage
 		if err := c.Do(ctx, "GET", base, q, nil, &raw); err != nil {
 			if offset == 0 {
-				q2 := url.Values{}
-				for k, vs := range prefix {
-					q2[k] = vs
-				}
+				// An endpoint that rejects limit/offset still answers without
+				// them; falling back keeps those collections readable.
+				q2 := cloneValues(prefix)
 				q2.Set("page_size", convert.AnyToStr(page))
 				if err := c.Do(ctx, "GET", base, q2, nil, &raw); err != nil {
 					return nil, 0, err
 				}
 			} else {
-				// A page deep in the walk failed: the rows already read are
-				// a WINDOW, not the collection, and returning them as "all
-				// rows" is the silently-incomplete answer this file exists
-				// to prevent. The error travels with the partial count so
-				// the caller can say how much was seen.
+				// A page deep in the walk failed: the rows already read are a
+				// WINDOW, not the collection, and returning them as "all rows"
+				// is the silently-incomplete answer this file exists to
+				// prevent. The error travels with the partial count so the
+				// caller can say how much was seen.
 				return out, serverTotal, fmt.Errorf("page at offset %d: %w", offset, err)
 			}
 		}
@@ -118,10 +137,12 @@ func (c *Client) listAllCounted(ctx context.Context, path string, extra url.Valu
 			}
 			return out, serverTotal, fmt.Errorf("page at offset %d: %w", offset, err)
 		}
-		// The server's own count is the total of the collection it was
-		// asked about, not of this page.
-		if n := EnvelopeCount(raw); n > 0 {
-			serverTotal = n
+		if counted {
+			// The server's own count is the total of the collection it was
+			// asked about, not of this page.
+			if n := EnvelopeCount(raw); n > 0 {
+				serverTotal = n
+			}
 		}
 		for _, r := range rows {
 			var m map[string]any
@@ -140,7 +161,7 @@ func (c *Client) listAllCounted(ctx context.Context, path string, extra url.Valu
 		}
 		// Stop when the server says there is nothing more: the count is the
 		// collection's size and every row of it has been read.
-		if serverTotal > 0 && len(out) >= serverTotal {
+		if counted && serverTotal > 0 && len(out) >= serverTotal {
 			return out, serverTotal, nil
 		}
 		if len(rows) < page {
@@ -148,82 +169,6 @@ func (c *Client) listAllCounted(ctx context.Context, path string, extra url.Valu
 		}
 	}
 	return out, serverTotal, nil
-}
-
-func (c *Client) listAll(ctx context.Context, path string, extra url.Values) ([]map[string]any, error) {
-	const page = 1000
-	var out []map[string]any
-	seen := map[string]bool{}
-
-	base, existing := path, ""
-	if i := strings.Index(path, "?"); i >= 0 {
-		base, existing = path[:i], path[i+1:]
-	}
-	prefix := url.Values{}
-	if existing != "" {
-		if parsed, err := url.ParseQuery(existing); err == nil {
-			prefix = parsed
-		}
-	}
-	for k, vs := range extra {
-		prefix[k] = vs
-	}
-	for offset := 0; ; offset += page {
-		q := url.Values{}
-		for k, vs := range prefix {
-			q[k] = vs
-		}
-		q.Set("page_size", convert.AnyToStr(page))
-		q.Set("limit", convert.AnyToStr(page))
-		if offset > 0 {
-			q.Set("offset", convert.AnyToStr(offset))
-		}
-		var raw json.RawMessage
-		if err := c.Do(ctx, "GET", base, q, nil, &raw); err != nil {
-			// An endpoint that rejects limit/offset still answers without them;
-			// falling back keeps those collections readable rather than empty.
-			if offset == 0 {
-				q2 := url.Values{}
-				for k, vs := range prefix {
-					q2[k] = vs
-				}
-				q2.Set("page_size", convert.AnyToStr(page))
-				if err := c.Do(ctx, "GET", base, q2, nil, &raw); err != nil {
-					return nil, err
-				}
-			} else {
-				// Mid-walk failure: partial rows are a window, not the
-				// collection — say so instead of returning them as "all".
-				return out, fmt.Errorf("page at offset %d: %w", offset, err)
-			}
-		}
-		rows, err := List(raw)
-		if err != nil {
-			if offset == 0 && len(out) == 0 {
-				return nil, err
-			}
-			return out, fmt.Errorf("page at offset %d: %w", offset, err)
-		}
-		for _, r := range rows {
-			var m map[string]any
-			if json.Unmarshal(r, &m) != nil {
-				continue
-			}
-			// Guard against an endpoint that ignores offset and would otherwise
-			// loop forever re-sending page 1.
-			if id, ok := m["id"].(string); ok && id != "" {
-				if seen[id] {
-					return out, nil
-				}
-				seen[id] = true
-			}
-			out = append(out, m)
-		}
-		if len(rows) < page {
-			break
-		}
-	}
-	return out, nil
 }
 
 // ListIntoPath is ListAll with the destination pre-allocated for the caller.

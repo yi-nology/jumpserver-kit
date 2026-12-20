@@ -568,6 +568,9 @@ func TestTheTrailCanBeFiltered(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("read %d lines that did nothing, want 2", len(entries))
 	}
+	if total != 2 {
+		t.Fatalf("the allowed filter reports %d matching lines, want 2", total)
+	}
 
 	refused := true
 	res, err = Read(ReadOptions{Dir: dir, Refused: &refused})
