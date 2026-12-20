@@ -6,6 +6,7 @@
 ## [Unreleased]
 
 ### 变更
+- **`github.com/oekit/pkg` `v0.84.0` → `v0.85.0`**（依赖地板追平；同步 `script/restore-go-modcache.sh`）。
 
 ### 已知缺口（本轮新登记，**未修**）
 
