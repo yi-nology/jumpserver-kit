@@ -76,7 +76,7 @@ MCP_SERVER_NAME = {"exec": "jms-exec", "mgmt": "jumpserver"}
 # ⚠️ exec 是 **19**（带 REST 凭据的实例，如 jms-exec）/ **18**（无 REST 凭据的
 #    实例，如 jms-exec-1060 —— jmsx_inventory 是条件工具）。发版链冒烟走的是
 #    mcp.json 里 `jms-exec` 那一块的 env（带凭据）⇒ 对得上的数是 19。
-TOOL_COUNT = {"exec": 19, "mgmt": 100}
+TOOL_COUNT = {"exec": 19, "mgmt": 102}
 
 # 冒烟时 exec 的 dry_run 探针：必判 READ（危险分类回归的第一个信号）。
 SMOKE_PROBE = {"asset": "smoke-probe", "command": "df -h", "dry_run": True}

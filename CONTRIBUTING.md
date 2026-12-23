@@ -17,7 +17,7 @@
 凭据脱敏（`pkg/redact`）、命令风险分类（`pkg/risk`）、失败分类（`pkg/errs`）、
 共用词汇（`model/jms`）、契约守卫与架构守卫的机械。
 
-两个服务仓：[`yi-nology/jumpserver-mgmt`](https://github.com/yi-nology/jumpserver-mgmt)（管理面，100 个工具）、
+两个服务仓：[`yi-nology/jumpserver-mgmt`](https://github.com/yi-nology/jumpserver-mgmt)（管理面，102 个工具）、
 [`yi-nology/jumpserver-exec`](https://github.com/yi-nology/jumpserver-exec)（执行面，19 个工具）。
 
 ## 环境
