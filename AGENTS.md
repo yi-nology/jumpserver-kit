@@ -538,8 +538,13 @@ import 注册表，反过来 import 就是环。
   「只读到了最新 N 条，更早的可能存在且不在本答复里」。
 - ⚠️ **差异写在「能力」上，不写在「版本」上** —— 这是维护差异的规矩：
   - **差异只有一张清单**：`pkg/jmsapi/capability.go` 的 `capabilityDecls`。
-    哪一版**有**哪个能力、这个能力怎么被交出去（`SchemeCalls`）、没有它要付什么代价
-    （`Cost`），**全在那一行里**。别的地方不许再写一份。
+    哪一版**有**哪个能力（`Versions` + `Since` 精确到 minor release，例如 5.3.0 的 Agent / MCP
+    审计）、这个能力怎么被交出去（`SchemeCalls`，只列**呈现凭据**的函数）、没有它要付什么代价
+    （`Cost`）与怎么修（`AbsenceAdvice`），**全在那一行里**。别的地方不许再写一份。
+  - **精确版本怎么来**：先免认证 `GET /api/v1/settings/public/open/` 读 `INTERFACE.version`
+    （实测 `v5.2.1-ce` / `v4.10.19-ce`），解析成代次 + `Release`；失败才回退「chat-ai vs 必缺路径」
+    双探测（只知代次 ⇒ 依赖 `Since` 的 5.3 能力为 `Unknown`）。`JUMPSERVER_VERSION` 可填
+    `auto` / `v4` / `v5` / 精确 release；两个配置装载器都调 `jmsapi.ValidateVersionSetting`。
   - **代码问能力，不问版本**：`api.State(ctx, jmsapi.CapDelegation)`。
     ⚠️ **控制流里不许出现版本号** —— 版本是**操作员填的**（`JUMPSERVER_VERSION`），
     是输入不是问题；问「这个部署能不能委派」才是问题。

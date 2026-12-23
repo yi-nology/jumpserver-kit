@@ -32,14 +32,19 @@ package jmsapi
 // mean "the account field is wrong" — it also means "nobody was granted the
 // asset".
 //
-// So the ONE thing the version decides is the CHAT AI DELEGATION SCHEME, which
-// is v5-only: v4 has no chat_ai application at all, no X-JMS-AI-Delegation
-// authentication class, and no chat-ai API prefix. That is not a small
-// difference — it is the difference between a session that carries the
-// DELEGATED user's authority and one that carries the API token owner's
-// (an administrator on this deployment). On v4 the narrower identity is not
-// available, and pretending otherwise would be a lie about who a session runs
-// as.
+// So the release decides whether the deployment has the CHAT AI DELEGATION
+// SCHEME, which is v5-only: v4 has no chat_ai application at all, no
+// X-JMS-AI-Delegation authentication class, and no chat-ai API prefix. That is
+// not a small difference — it is the difference between a session that
+// carries the DELEGATED user's authority and one that carries the API token
+// owner's (an administrator on this deployment). On v4 the narrower identity
+// is not available, and pretending otherwise would be a lie about who a
+// session runs as.
+//
+// Minor releases differ too: JumpServer 5.3.0 added the Agent / MCP audit API
+// and the agent/user log category filter, which 5.2.1 does not have. The
+// difference list is capability.go; the concrete release is what lets the
+// table answer "5.3.0 yes, 5.2.1 no" instead of lumping every v5 together.
 //
 // The version is therefore not a "features" switch but a "what is true about
 // the deployment" fact, and it is carried HERE — in the protocol layer —
@@ -53,9 +58,26 @@ package jmsapi
 //   - detected: otherwise, the client asks the deployment once, at the first
 //     call that needs the answer, and remembers it.
 //
-// The probe is one GET. Its answer is not "the version string" but the
-// PRESENCE of the chat-ai API prefix, which v5 has and v4 does not. A
-// deployment that cannot be reached does not get a version — it gets the
+// The probe takes two layers, one request in the normal case:
+//
+//   - The deployment is asked with an UNAUTHENTICATED GET to
+//     /api/v1/settings/public/open/ (AllowAny on both v4 and v5). Its
+//     INTERFACE.version carries the release string the installer set
+//     ("v5.2.1-ce" on the live v5 bastion, "v4.10.19-ce" on the live v4).
+//     ParseRelease turns it into BOTH the generation and the exact release;
+//     the exact release is what separates 5.2.1 from 5.3.0.
+//   - When that endpoint is absent, blocked, or carries no parseable version
+//     (CURRENT_VERSION unset), the client falls back to the generation probe:
+//     compare the chat-ai route (v5) with a path that exists on neither. On
+//     v4 both answer the same; on v5 they differ. The fallback establishes a
+//     generation with an UNKNOWN release.
+//
+// The public probe deliberately sends no Authorization header: the endpoint
+// is AllowAny, but DRF authenticates before checking permissions, so an
+// invalid token could turn a 200 into a 401 — the deployment's version is not
+// a question about the caller's credential.
+//
+// A deployment that cannot be reached does not get a version — it gets the
 // configured one, and the doctor says the version could not be established.
 // Guessing there would mean: on a v4 box, silently sending delegation
 // credentials that v4 does not understand, and on a v5 box, silently dropping
@@ -63,6 +85,7 @@ package jmsapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -86,29 +109,45 @@ const (
 	versionAuto Version = "auto"
 )
 
-// parseVersion reads a configured version.
+// parseVersionSetting reads a configured JUMPSERVER_VERSION value.
 //
-// "auto" — and the empty string — mean "not configured": the deployment is
-// asked instead. Treating an unset setting as v5 would silently pick a
-// version on the operator's behalf, and picking the wrong one is not a
-// cosmetic mistake: on v4 it means the delegation scheme is attempted
-// against a deployment that has none.
+// Accepted: ""/"auto" (not configured — ask the deployment), "v4"/"v5"
+// (generation only, release unknown), or an exact release such as "v5.3.0"
+// or "v4.10.19-ce" (generation AND release known).
 //
-// ⚠️ It is unexported: the CONFIGURATION layer validates the value with a
-// fail-closed `options` tag, so nothing outside this package has a reason
-// to parse it — and a public parser is a second way to spell the same rule.
-func parseVersion(s string) (Version, error) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case string(VersionV4):
-		return VersionV4, nil
-	case string(VersionV5):
-		return VersionV5, nil
+// Treating an unset setting as v5 would silently pick a version on the
+// operator's behalf, and picking the wrong one is not a cosmetic mistake:
+// on v4 it means the delegation scheme is attempted against a deployment
+// that has none; on 5.2.1 it means the 5.3-only tools are attempted against
+// routes that do not exist.
+//
+// ⚠️ The release vocabulary stays in the protocol layer; the configuration
+// loaders call ValidateVersionSetting so a bad value fails at start-up.
+func parseVersionSetting(s string) (Version, Release, bool, error) {
+	t := strings.ToLower(strings.TrimSpace(s))
+	switch t {
 	case "", string(versionAuto):
-		return "", fmt.Errorf("no JumpServer version configured (expected %s or %s)",
-			VersionV4, VersionV5)
+		return "", Release{}, false, nil
+	case string(VersionV4):
+		return VersionV4, Release{}, false, nil
+	case string(VersionV5):
+		return VersionV5, Release{}, false, nil
 	}
-	return "", fmt.Errorf("unknown JumpServer version %q (expected %s or %s)",
+	if rel, ok := ParseRelease(t); ok {
+		return rel.Generation, rel, true, nil
+	}
+	return "", Release{}, false, fmt.Errorf("unknown JumpServer version %q (expected auto, %s, %s, or an exact release such as v5.3.0)",
 		s, VersionV4, VersionV5)
+}
+
+// ValidateVersionSetting checks a JUMPSERVER_VERSION value.
+//
+// It is exported because both services' configuration loaders need the same
+// fail-closed rule, and a second parser over there would be a second way to
+// spell it (one of them would eventually accept what this one refuses).
+func ValidateVersionSetting(s string) error {
+	_, _, _, err := parseVersionSetting(s)
+	return err
 }
 
 // String renders the version.
@@ -167,23 +206,97 @@ func (v Version) String() string { return string(v) }
 // The probe goes through the ordinary authenticated transport, so it needs a
 // credential — and on v4 a deployment that requires the probe's path to
 // exist is exactly what we are asking about.
+// detection is what one probe established about the deployment.
+type detection struct {
+	version      Version
+	release      Release
+	releaseKnown bool
+}
+
+// profile turns the detection into the profile the code asks about.
+func (d detection) profile() Profile {
+	if d.releaseKnown {
+		return profileOfRelease(d.release)
+	}
+	return profileOf(d.version)
+}
+
+// detectVersion asks the deployment which generation it is, and returns only
+// the generation. Callers that need the exact release use detect or
+// DetectedRelease.
 func (c *Client) detectVersion(ctx context.Context) (Version, error) {
+	det, err := c.detect(ctx)
+	if err != nil {
+		return "", err
+	}
+	return det.version, nil
+}
+
+// detectFromPublicSettings reads the unauthenticated public settings endpoint
+// and parses INTERFACE.version.
+//
+// It is the first and (when it works) only probe: one request, no credential
+// dependency, and it yields the concrete release instead of just a
+// generation. It answers false when the route is absent, fails, or carries
+// no version this package can parse — the caller then falls back to the
+// generation probe.
+func (c *Client) detectFromPublicSettings(ctx context.Context) (detection, bool) {
+	status, body, err := c.raw(ctx, "GET", string(ResPublicOpen), "", nil, nil, 0)
+	if err != nil || status != http.StatusOK {
+		return detection{}, false
+	}
+	var payload struct {
+		Interface struct {
+			Version string `json:"version"`
+		} `json:"INTERFACE"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return detection{}, false
+	}
+	raw := strings.TrimSpace(payload.Interface.Version)
+	if raw == "" {
+		return detection{}, false
+	}
+	if rel, ok := ParseRelease(raw); ok {
+		return detection{version: rel.Generation, release: rel, releaseKnown: true}, true
+	}
+	// A deployment may report only the generation ("v5"); that still settles
+	// the generation, with the release unknown.
+	switch strings.ToLower(raw) {
+	case string(VersionV4):
+		return detection{version: VersionV4}, true
+	case string(VersionV5):
+		return detection{version: VersionV5}, true
+	}
+	return detection{}, false
+}
+
+// detect asks the deployment which release it is.
+//
+// First the unauthenticated public settings endpoint (exact release, one
+// GET). If that is unavailable it falls back to comparing the chat-ai route
+// with a route that exists on neither — see detectFromPublicSettings and the
+// file comment for why the comparison is needed on v4.
+func (c *Client) detect(ctx context.Context) (detection, error) {
+	if det, ok := c.detectFromPublicSettings(ctx); ok {
+		return det, nil
+	}
 	real, realErr := c.statusOf(ctx, string(ResChatAI))
 	missing, missingErr := c.statusOf(ctx, string(ResProbeMissing))
 	if realErr != nil && missingErr != nil {
-		return "", fmt.Errorf("could not tell which version the bastion runs: %w", realErr)
+		return detection{}, fmt.Errorf("could not tell which version the bastion runs: %w", realErr)
 	}
 	if realErr == nil && missingErr == nil && real == missing {
 		// The chat-ai route behaves exactly like a route nobody has.
-		return VersionV4, nil
+		return detection{version: VersionV4}, nil
 	}
 	if realErr != nil {
-		return "", fmt.Errorf("could not tell which version the bastion runs: %w", realErr)
+		return detection{}, fmt.Errorf("could not tell which version the bastion runs: %w", realErr)
 	}
 	if missingErr != nil {
-		return "", fmt.Errorf("could not tell which version the bastion runs: %w", missingErr)
+		return detection{}, fmt.Errorf("could not tell which version the bastion runs: %w", missingErr)
 	}
-	return VersionV5, nil
+	return detection{version: VersionV5}, nil
 }
 
 // statusOf asks for one path and reports the status it answered with.
@@ -245,7 +358,7 @@ func (c *Client) Profile(ctx context.Context) Profile {
 	c.profileMu.Unlock()
 
 	if configured != "" && !strings.EqualFold(configured, string(versionAuto)) {
-		v, err := parseVersion(configured)
+		v, rel, relKnown, err := parseVersionSetting(configured)
 		c.profileMu.Lock()
 		defer c.profileMu.Unlock()
 		if err != nil {
@@ -254,7 +367,11 @@ func (c *Client) Profile(ctx context.Context) Profile {
 			c.profileResolved = true
 			return c.profile
 		}
-		c.profile = profileOf(v)
+		if relKnown {
+			c.profile = profileOfRelease(rel)
+		} else {
+			c.profile = profileOf(v)
+		}
 		c.profileResolved = true
 		return c.profile
 	}
@@ -276,7 +393,7 @@ func (c *Client) Profile(ctx context.Context) Profile {
 	// timeout and three retries, one hung probe would hold the lock for
 	// minutes, and a fleet sweep (which asks the question once per
 	// session) would queue behind it.
-	v, err := c.detectOnce(ctx)
+	det, err := c.detectOnce(ctx)
 	c.profileMu.Lock()
 	defer c.profileMu.Unlock()
 	if err != nil {
@@ -288,7 +405,7 @@ func (c *Client) Profile(ctx context.Context) Profile {
 		c.profileFailedAt = time.Now()
 		return c.profile
 	}
-	c.profile = profileOf(v)
+	c.profile = det.profile()
 	c.profileResolved = true
 	c.profileFailedAt = time.Time{}
 	return c.profile
@@ -327,7 +444,22 @@ func (c *Client) MayPresent(ctx context.Context, cap Capability) bool {
 // A successful detection is remembered; a failed one is not, so a bastion
 // that was unreachable a moment ago is asked again.
 func (c *Client) DetectedVersion(ctx context.Context) (Version, error) {
-	return c.detectOnce(ctx)
+	det, err := c.detectOnce(ctx)
+	if err != nil {
+		return "", err
+	}
+	return det.version, nil
+}
+
+// DetectedRelease reports the concrete release the deployment reports, when
+// it could be established. releaseKnown is false when only the generation
+// (fallback probe) was established.
+func (c *Client) DetectedRelease(ctx context.Context) (Release, bool, error) {
+	det, err := c.detectOnce(ctx)
+	if err != nil {
+		return Release{}, false, err
+	}
+	return det.release, det.releaseKnown, nil
 }
 
 // detectOnce probes the deployment at most once per client.
@@ -337,21 +469,21 @@ func (c *Client) DetectedVersion(ctx context.Context) (Version, error) {
 // across a network call would make the second caller wait for the first
 // one's timeout. Only a SUCCESSFUL detection is remembered — a bastion that
 // was unreachable a moment ago is asked again.
-func (c *Client) detectOnce(ctx context.Context) (Version, error) {
+func (c *Client) detectOnce(ctx context.Context) (detection, error) {
 	c.detectMu.Lock()
 	known := c.detected
 	c.detectMu.Unlock()
-	if known != "" {
+	if known.version != "" {
 		return known, nil
 	}
-	detected, err := c.detectVersion(ctx)
+	det, err := c.detect(ctx)
 	if err != nil {
-		return "", err
+		return detection{}, err
 	}
 	c.detectMu.Lock()
 	defer c.detectMu.Unlock()
-	if c.detected == "" {
-		c.detected = detected
+	if c.detected.version == "" {
+		c.detected = det
 	}
 	return c.detected, nil
 }
@@ -372,13 +504,24 @@ type VersionReport struct {
 	// deployment is to be asked.
 	ConfiguredSetting string
 
-	// Effective is the release the client acts on. It is the detected one
-	// when the deployment could be asked, and the configured one
+	// Effective is the generation the client acts on. It is the detected
+	// one when the deployment could be asked, and the configured one
 	// otherwise.
 	Effective Version
 
+	// EffectiveRelease is the concrete release the client acts on, when it
+	// is known (detected, or configured as an exact release rather than a
+	// bare generation).
+	EffectiveRelease      Release
+	EffectiveReleaseKnown bool
+
 	// Detected is what the deployment says it is, when it could be asked.
 	Detected Version
+
+	// DetectedRelease is the concrete release the deployment reported,
+	// when it could be established.
+	DetectedRelease      Release
+	DetectedReleaseKnown bool
 
 	// DetectedKnown says whether the deployment could be asked at all.
 	DetectedKnown bool
@@ -397,15 +540,22 @@ type VersionReport struct {
 func (c *Client) ReportVersion(ctx context.Context) VersionReport {
 	profile := c.Profile(ctx)
 	effective, known := profile.Version()
+	effRelease, effRelKnown := profile.Release()
 	rep := VersionReport{
-		ConfiguredSetting: c.versionSetting,
-		Effective:         effective,
-		Detected:          effective,
-		DetectedKnown:     known,
+		ConfiguredSetting:     c.versionSetting,
+		Effective:             effective,
+		EffectiveRelease:      effRelease,
+		EffectiveReleaseKnown: effRelKnown,
+		Detected:              effective,
+		DetectedRelease:       effRelease,
+		DetectedReleaseKnown:  effRelKnown,
+		DetectedKnown:         known,
 	}
 	if c.VersionConfigured() {
-		detected, err := c.DetectedVersion(ctx)
-		rep.Detected = detected
+		det, err := c.detectOnce(ctx)
+		rep.Detected = det.version
+		rep.DetectedRelease = det.release
+		rep.DetectedReleaseKnown = det.releaseKnown
 		rep.DetectedKnown = err == nil
 		// ⚠️ The profile's own error wins: a configured version that
 		// does not parse is a SETTING problem, and the probe's error
@@ -424,6 +574,36 @@ func (c *Client) ReportVersion(ctx context.Context) VersionReport {
 		rep.Err = c.profileError()
 	}
 	return rep
+}
+
+// effectiveLabel is how the report names the release the client acts on: the
+// concrete release when known, otherwise the generation.
+func (r VersionReport) effectiveLabel() string {
+	if r.EffectiveReleaseKnown {
+		if s := r.EffectiveRelease.String(); s != "" {
+			return s
+		}
+	}
+	return r.Effective.String()
+}
+
+// detectedLabel is how the report names what the deployment reported.
+func (r VersionReport) detectedLabel() string {
+	if r.DetectedReleaseKnown {
+		if s := r.DetectedRelease.String(); s != "" {
+			return s
+		}
+	}
+	return r.Detected.String()
+}
+
+// releaseMismatch reports whether the configured and detected concrete
+// releases disagree numerically (both known).
+func (r VersionReport) releaseMismatch() bool {
+	if !r.EffectiveReleaseKnown || !r.DetectedReleaseKnown {
+		return false
+	}
+	return !r.EffectiveRelease.SameRelease(r.DetectedRelease)
 }
 
 // profileError returns why the profile could not be resolved, if it could
@@ -527,12 +707,16 @@ func VersionRowFor(rep VersionReport, state CapabilityState, policy UnknownPolic
 			Message: fmt.Sprintf("the deployment could not be asked about %s (%v); %s", name, rep.Err, unknownClause(policy)),
 			Advice:  "check that JUMPSERVER_URL points at the bastion, or set JUMPSERVER_VERSION explicitly",
 		}
-	case rep.Configured() && rep.DetectedKnown && rep.Detected != rep.Effective:
+	case rep.Configured() && rep.DetectedKnown && (rep.Detected != rep.Effective || rep.releaseMismatch()):
+		advice := fmt.Sprintf("set JUMPSERVER_VERSION=%s", rep.Detected)
+		if rep.DetectedReleaseKnown {
+			advice = fmt.Sprintf("set JUMPSERVER_VERSION=%s", rep.DetectedRelease.String())
+		}
 		return VersionRow{
 			Status: jms.Status_warn,
 			Message: fmt.Sprintf("JUMPSERVER_VERSION says %s but the deployment looks like %s; the delegation scheme is %s there",
-				rep.Effective, rep.Detected, state),
-			Advice: fmt.Sprintf("set JUMPSERVER_VERSION=%s", rep.Detected),
+				rep.effectiveLabel(), rep.detectedLabel(), state),
+			Advice: advice,
 		}
 	default:
 		how := "detected"
@@ -541,7 +725,7 @@ func VersionRowFor(rep VersionReport, state CapabilityState, policy UnknownPolic
 		}
 		return VersionRow{
 			Status:  jms.Status_ok,
-			Message: fmt.Sprintf("%s (%s), delegation scheme: %s", rep.Effective, how, state),
+			Message: fmt.Sprintf("%s (%s), delegation scheme: %s", rep.effectiveLabel(), how, state),
 		}
 	}
 }

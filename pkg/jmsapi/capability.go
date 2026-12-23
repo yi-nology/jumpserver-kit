@@ -46,6 +46,24 @@ const (
 	//
 	// v5 has it. v4 does not implement it at all.
 	CapDelegation Capability = "chat_ai_delegation"
+
+	// CapAgentAudit is the Agent / MCP audit API introduced in JumpServer
+	// 5.3.0: /terminal/agent/audit/sessions/ and /actions/, behind their
+	// own RBAC permissions (terminal.view_agentsession / view_agentaction).
+	// It is how an operator sees what an AI agent did on an asset.
+	CapAgentAudit Capability = "agent_mcp_audit"
+
+	// CapAgentClients is the personal Agent / MCP client inventory
+	// (/authentication/user-agent-clients/) introduced in JumpServer 5.3.0:
+	// which MCP clients the caller has authorized and when each expires.
+	CapAgentClients Capability = "agent_mcp_clients"
+
+	// CapLogCategory is the agent/user category filter on session and file
+	// transfer records, introduced in JumpServer 5.3.0
+	// (/terminal/sessions/?category=agent|user and /audits/ftp-logs/?category=).
+	// On older deployments those parameters are not declared and are silently
+	// ignored, so a caller must NOT send them without this capability.
+	CapLogCategory Capability = "agent_log_category"
 )
 
 // CapabilityDecl is everything the repository knows about ONE capability.
@@ -88,6 +106,17 @@ type CapabilityDecl struct {
 	// that does not have a capability simply does not have it.
 	Versions []Version
 
+	// Since is the first release WITHIN those versions that has the
+	// capability ("5.3.0" for the Agent / MCP API). Empty means every
+	// release of the generation listed in Versions has it.
+	//
+	// ⚠️ This is what keeps capability declarations honest across minor
+	// releases: "v5" is not one thing — 5.2.1 and 5.3.0 differ. When the
+	// concrete release is unknown (a configured "v5", or the fallback
+	// generation probe), a Since newer than the generation's first release
+	// yields CapabilityUnknown rather than a guessed yes or no.
+	Since string
+
 	// SchemeCalls are the functions that PRESENT this capability's
 	// credential to the bastion.
 	//
@@ -105,6 +134,13 @@ type CapabilityDecl struct {
 	// sentence, they drifted. (The execution plane has no sentence of its
 	// own: it has no user-facing answer to phrase, only a doctor line.)
 	Cost string
+
+	// AbsenceAdvice says what to DO when the capability is absent. It is
+	// per-capability because the remedy differs: for delegation there is
+	// nothing to configure (use the ordinary credential); for a 5.3-only
+	// API the remedy is to upgrade the deployment. Empty falls back to the
+	// delegation wording for compatibility with the one original row.
+	AbsenceAdvice string
 }
 
 // capabilityDecls is THE difference list.
@@ -117,9 +153,42 @@ var capabilityDecls = []CapabilityDecl{
 		Name:        "Chat AI delegation scheme",
 		Const:       "CapDelegation",
 		Versions:    []Version{VersionV5},
+		Since:       "5.0.0",
 		SchemeCalls: []string{"DelegationRequest", "MintDelegation", "SendWithDelegation"},
 		Cost: "sessions and calls run with the API credential's own authority " +
 			"(an administrator on this deployment) instead of a delegated user's",
+		AbsenceAdvice: "there is nothing to configure into existence here — use the ordinary API " +
+			"credential (JUMPSERVER_TOKEN) instead",
+	},
+	{
+		Capability: CapAgentAudit,
+		Name:       "Agent / MCP audit API",
+		Const:      "CapAgentAudit",
+		Versions:   []Version{VersionV5},
+		Since:      "5.3.0",
+		Cost:       "Agent / MCP sessions and actions cannot be read from this deployment's audit trail",
+		AbsenceAdvice: "upgrade JumpServer to 5.3.0 or later; the Agent / MCP audit endpoints " +
+			"were introduced in 5.3.0",
+	},
+	{
+		Capability: CapAgentClients,
+		Name:       "personal Agent / MCP client inventory",
+		Const:      "CapAgentClients",
+		Versions:   []Version{VersionV5},
+		Since:      "5.3.0",
+		Cost:       "the MCP clients authorized by the calling user and their expiry cannot be listed",
+		AbsenceAdvice: "upgrade JumpServer to 5.3.0 or later; authorized MCP clients are exposed " +
+			"from 5.3.0",
+	},
+	{
+		Capability: CapLogCategory,
+		Name:       "agent/user log category filter",
+		Const:      "CapLogCategory",
+		Versions:   []Version{VersionV5},
+		Since:      "5.3.0",
+		Cost:       "agent-executed sessions and file transfers cannot be separated from ordinary user operations",
+		AbsenceAdvice: "upgrade JumpServer to 5.3.0 or later; the agent/user category filter " +
+			"was introduced in 5.3.0",
 	},
 }
 
@@ -142,18 +211,51 @@ func CapabilityDeclarations() []CapabilityDecl {
 	return out
 }
 
-// capabilitiesOf returns the capabilities one version has.
-func capabilitiesOf(v Version) map[Capability]bool {
-	out := map[Capability]bool{}
-	for _, decl := range capabilityDecls {
-		for _, ver := range decl.Versions {
-			if ver == v {
-				out[decl.Capability] = true
-				break
-			}
+// capabilityAvailable decides whether a declaration applies to a
+// (generation, release) pair. It is the ONE place the Since rule lives.
+func capabilityAvailable(decl CapabilityDecl, generation Version, release Release, releaseKnown bool) CapabilityState {
+	listed := false
+	for _, ver := range decl.Versions {
+		if ver == generation {
+			listed = true
+			break
 		}
 	}
-	return out
+	if !listed {
+		return CapabilityAbsent
+	}
+	if decl.Since == "" {
+		return CapabilityPresent
+	}
+	since, ok := ParseRelease(decl.Since)
+	if !ok {
+		// A malformed declaration must not silently read as "present": the
+		// version difference it describes is not being checked.
+		return CapabilityUnknown
+	}
+	// A capability available from the first release of a generation can be
+	// answered from the generation alone (v5 has delegation regardless of
+	// the minor release).
+	if since.Minor == 0 && since.Patch == 0 && since.Generation == generation {
+		// The capability starts at the first release of the generation
+		// (5.0.0), so the generation alone answers it.
+		if releaseKnown {
+			if release.AtLeast(since) {
+				return CapabilityPresent
+			}
+			return CapabilityAbsent
+		}
+		return CapabilityPresent
+	}
+	if !releaseKnown {
+		// We know the generation but not which minor release it is, and the
+		// capability starts in a later minor: the honest answer is unknown.
+		return CapabilityUnknown
+	}
+	if release.AtLeast(since) {
+		return CapabilityPresent
+	}
+	return CapabilityAbsent
 }
 
 // declOf returns the declaration of one capability.
@@ -196,15 +298,23 @@ func (s CapabilityState) String() string {
 // credential is presented, and presenting one costs a request — so the
 // answer is not asked twice.
 type Profile struct {
-	// version is the release the profile was derived from, and known says
-	// whether it is known at all.
+	// version is the generation the profile was derived from, and known
+	// says whether it is known at all.
 	version Version
-	known   bool
+	// release is the concrete release when it could be established.
+	release      Release
+	releaseKnown bool
+	known        bool
 }
 
-// ProfileOf builds a profile from a version.
+// profileOf builds a profile from a generation alone (release unknown).
 func profileOf(v Version) Profile {
 	return Profile{version: v, known: true}
+}
+
+// profileOfRelease builds a profile from a concrete release.
+func profileOfRelease(r Release) Profile {
+	return Profile{version: r.Generation, release: r, releaseKnown: true, known: true}
 }
 
 // unknownProfile is the profile of a deployment that could not be asked.
@@ -288,10 +398,11 @@ func (p Profile) State(cap Capability) CapabilityState {
 	if !p.known {
 		return CapabilityUnknown
 	}
-	if capabilitiesOf(p.version)[cap] {
-		return CapabilityPresent
+	decl, ok := declOf(cap)
+	if !ok {
+		return CapabilityAbsent
 	}
-	return CapabilityAbsent
+	return capabilityAvailable(decl, p.version, p.release, p.releaseKnown)
 }
 
 // Reason states, in one place, what is known about a capability in a given
@@ -343,15 +454,19 @@ func Advice(cap Capability, state CapabilityState) string {
 	if _, ok := declOf(cap); !ok {
 		return ""
 	}
+	decl, _ := declOf(cap)
 	switch state {
 	case CapabilityPresent:
 		return ""
 	case CapabilityAbsent:
+		if decl.AbsenceAdvice != "" {
+			return decl.AbsenceAdvice
+		}
 		return "there is nothing to configure into existence here — use the ordinary API " +
 			"credential (JUMPSERVER_TOKEN) instead"
 	default:
-		return "check that JUMPSERVER_URL points at the bastion, or set JUMPSERVER_VERSION=v4 or v5 " +
-			"to answer the question without a probe"
+		return "check that JUMPSERVER_URL points at the bastion, or set JUMPSERVER_VERSION explicitly " +
+			"(v4, v5, or an exact release such as v5.3.0) to answer the question without a probe"
 	}
 }
 
@@ -377,10 +492,17 @@ func Explain(cap Capability, state CapabilityState) string {
 	}
 }
 
-// Version returns the release the profile was derived from, and whether it
-// is known at all.
+// Version returns the generation the profile was derived from, and whether
+// it is known at all.
 func (p Profile) Version() (Version, bool) {
 	return p.version, p.known
+}
+
+// Release returns the concrete release the profile was derived from, when it
+// was established. It is independent of Version(): a deployment can be known
+// to be v5 (generation) while its minor release is unknown.
+func (p Profile) Release() (Release, bool) {
+	return p.release, p.releaseKnown
 }
 
 // CostOf explains what a capability's absence costs, in one sentence.

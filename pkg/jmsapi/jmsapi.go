@@ -83,13 +83,16 @@ type Options struct {
 	// the Bearer token does. See auth.go.
 	Credential Credential
 
-	// Version says which JumpServer generation the deployment runs: "v4",
-	// "v5", or "auto" to detect it at the first call that needs the answer.
+	// Version says which JumpServer release the deployment runs: "auto",
+	// a generation ("v4", "v5"), or an exact release such as "v5.3.0"
+	// (also accepts the deployment's own spelling, e.g. "v5.2.1-ce").
 	//
-	// ⚠️ It is not a feature switch. Between v4 and v5 the endpoint table,
-	// the authentication header, the connection-token body and the response
-	// shapes are the SAME — what differs is that v4 has no Chat AI
-	// delegation scheme. See version.go for the evidence.
+	// ⚠️ It is not a feature switch in the code: the code asks about
+	// CAPABILITIES (see capability.go). The setting only answers what the
+	// operator knows when the automatic probe cannot see it. An exact
+	// release enables the minor-release capabilities (5.3.0's Agent / MCP
+	// API); a bare generation leaves those Unknown until the probe reports
+	// the concrete release. See version.go.
 	Version string
 
 	// Timeout bounds a single API call. Zero means no client-side bound.
@@ -145,7 +148,7 @@ type Client struct {
 	// the profile so the doctor can report what the deployment looks like
 	// even when the setting says something else.
 	detectMu sync.Mutex
-	detected Version
+	detected detection
 
 	// bearerMu guards the remembered Bearer token and bearerToken itself.
 	// The token belongs to one deployment, so the lock belongs to the

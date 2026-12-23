@@ -7,11 +7,36 @@
 
 ### 变更
 
+- **精确 release 探测 + 版本化能力（JumpServer 5.3.0 对齐）**：
+  - 新增 `Release`（`ParseRelease` / `AtLeast` / `SameRelease`），解析
+    `v5.2.1-ce` / `v4.10.19-ce` / `5.2.1`（major 限 4/5，版本后缀只认字母数字）；
+  - 版本探测先**免认证** `GET /api/v1/settings/public/open/` 读 `INTERFACE.version`
+    （实测 v5 `v5.2.1-ce`、v4 `v4.10.19-ce`，一次请求、不依赖凭据），
+    取不到/解析不了才回退原「chat-ai vs 必缺路径」双探测（只得出代次）；
+  - `Profile` / `VersionReport` 携带精确 release，`VersionRowFor` 显示
+    `v5.2.1-ce (detected)` 并在配置 release 与探测不一致时告警（建议精确版本）；
+  - `CapabilityDecl` 新增 `Since`（代次内最低 release）与 `AbsenceAdvice`；新增
+    `CapAgentAudit` / `CapAgentClients` / `CapLogCategory`（v5，≥5.3.0）；`CapDelegation`
+    标 `5.0.0`；只知代次时晚于代次首版的 `Since` 返回 `CapabilityUnknown`（不猜）；
+  - `JUMPSERVER_VERSION` 接受精确 release（`ValidateVersionSetting` 供两个配置装载器用，
+    非法值启动即拒）。
+- **分页 walker 修复服务端夹断页大小**：`listAll` 在服务端 `count` 大于已读行数时按
+  实际返回行数续翻（5.3 Agent 审计 `page_max_limit=100` 不再被 1000 页大小误判读完），
+  并给无 id 行补规范 JSON 去重键防止忽略 offset 的端点死循环。
+- `api.go` 补 5.3 端点常量（`ResAgentAuditSessions` / `ResAgentAuditActions` /
+  `ResUserAgentClients` / `ResSecurityOverview` / `ResUserCredentials` /
+  `ResSettingsSearch` / `ResPublicOpen`），修正「全部端点 v4/v5 同路径」的过时注释。
+
 ### 已知缺口（本轮新登记，**未修**）
 
 ### 新增
 
+- 测试：`release_test.go`（解析/比较、public/open 单请求无 Authorization、回退探测、
+  按 release 的能力状态、报告/doctor 文案、配置值校验）与 `list_walk_test.go`
+  （夹断页续翻 / 忽略 offset 停止）。
+
 ### 修复
+
 
 ## [0.20.2] - 2026-12-20
 ### 变更

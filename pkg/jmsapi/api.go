@@ -17,13 +17,27 @@ package jmsapi
 // execution plane needs the same list to tell an agent what it may log into.
 // Two tables would drift.
 //
-// ⚠️ **Every path below is the SAME on v4 and on v5.** That was checked
-// against the upstream v4.10.20-lts source — apps/jumpserver/urls.py mounts
-// the same per-app prefixes, and each app's api_urls.py registers the same
-// resource names — so this table is not a v5 table that happens to be
-// tolerated by v4. It is the table for both. The one thing that differs
-// between the versions is not a path but a scheme: v4 has no Chat AI
-// delegation (see version.go).
+// ⚠️ **The core endpoints below are the SAME on v4 and on v5** — checked
+// against the upstream v4.10.20-lts source, where apps/jumpserver/urls.py
+// mounts the same per-app prefixes and each app's api_urls.py registers the
+// same resource names. That is why one table can serve both generations.
+//
+// It is NOT true of every resource any more, and the exceptions are the
+// reason the capability model exists:
+//
+//   - JumpServer 5.3.0 added /terminal/agent/audit/sessions|actions/,
+//     /authentication/user-agent-clients/, /authentication/security-overview/,
+//     /audits/user-credentials/ and /settings/setting/search/. These are
+//     listed below with their release; tools gate on the matching capability
+//     (CapAgentAudit, CapAgentClients, ...) and MUST NOT call them on an
+//     older deployment (the bare table gives no hint — the gate does).
+//   - v4.10.x has an aggregate MCP resources proxy under /api/v1/resources/
+//     that v5 removed (5.3.0's Agent / MCP access is served by KoKo at
+//     /koko/mcp and authorized by Core OAuth). This repository does not call
+//     it; it is recorded in docs/version-compat.md as a v4-only difference.
+//
+// A resource's availability is therefore a property of the DEPLOYMENT's
+// release, not of this table; see capability.go and version.go.
 //
 // The shape of the API below is deliberately uniform — Get, List, Post,
 // Patch, Delete, and the sub-resource forms. A uniform interface means the
@@ -140,6 +154,34 @@ const (
 	// SFTP transfers too.
 	ResFTPLogs    Resource = "/audits/ftp-logs/"
 	ResBlockedIPs Resource = "/settings/security/block-ip/"
+	// ResPublicOpen is the unauthenticated public settings endpoint. Its
+	// INTERFACE.version is what the release probe reads (see version.go).
+	// It answers on v4 and v5 alike (AllowAny) — measured on live v4.10.19
+	// and v5.2.1.
+	ResPublicOpen Resource = "/settings/public/open/"
+
+	// --- JumpServer 5.3.0+ -------------------------------------------------
+	// These resources exist only on 5.3.0 and later. Callers MUST ask the
+	// capability model before using them (CapAgentAudit for the audit pair,
+	// CapAgentClients for the personal client inventory); on 5.2.1 they
+	// answer 404 and on older releases they did not exist at all.
+	//
+	// The audit endpoints are paginated at 100 rows per page and have their
+	// own RBAC permissions (terminal.view_agentsession for sessions,
+	// terminal.view_agentaction for actions), independent of each other.
+	ResAgentAuditSessions Resource = "/terminal/agent/audit/sessions/"
+	ResAgentAuditActions  Resource = "/terminal/agent/audit/actions/"
+	// ResUserAgentClients lists the CALLER's authorized MCP clients. It is
+	// personal: IsValidUser only, no administrator view of other users'
+	// clients (the 5.3 release removed the earlier management APIs).
+	ResUserAgentClients Resource = "/authentication/user-agent-clients/"
+	// ResSecurityOverview and ResUserCredentials are the 5.3 personal
+	// security credential overview endpoints.
+	ResSecurityOverview Resource = "/authentication/security-overview/"
+	ResUserCredentials  Resource = "/audits/user-credentials/"
+	// ResSettingsSearch returns localized setting definitions for the
+	// system-settings search (5.3.0).
+	ResSettingsSearch Resource = "/settings/setting/search/"
 
 	// The ACCOUNT AUTOMATION resources: the plans and their executions.
 	//

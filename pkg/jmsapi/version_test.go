@@ -202,16 +202,16 @@ func TestTheVersionIsDetectedOnceAndRemembered(t *testing.T) {
 	}
 }
 
-// The one thing the version decides: whether the Chat AI delegation scheme
-// exists. v4 has no chat_ai application, no X-JMS-AI-Delegation
-// authentication class and no chat-ai prefix — so a session there cannot be
-// delegated, and it runs with the API credential's authority instead.
+// The delegation scheme is a v5 capability. v4 has no chat_ai application,
+// no X-JMS-AI-Delegation authentication class and no chat-ai prefix — so a
+// session there cannot be delegated, and it runs with the API credential's
+// authority instead.
 func TestOnlyV4HasNoDelegationScheme(t *testing.T) {
-	if capabilitiesOf(VersionV4)[CapDelegation] {
-		t.Error("v4 must not claim the delegation scheme")
+	if got := profileOf(VersionV4).State(CapDelegation); got != CapabilityAbsent {
+		t.Errorf("v4 delegation state = %v, want absent", got)
 	}
-	if !capabilitiesOf(VersionV5)[CapDelegation] {
-		t.Error("v5 has the delegation scheme")
+	if got := profileOf(VersionV5).State(CapDelegation); got != CapabilityPresent {
+		t.Errorf("v5 delegation state = %v, want present", got)
 	}
 }
 

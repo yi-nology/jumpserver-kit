@@ -104,7 +104,8 @@ func (c *Client) listAll(ctx context.Context, path string, extra url.Values, cou
 	for k, vs := range extra {
 		prefix[k] = vs
 	}
-	for offset := 0; ; offset += page {
+	offset := 0
+	for {
 		q := cloneValues(prefix)
 		q.Set("page_size", convert.AnyToStr(page))
 		q.Set("limit", convert.AnyToStr(page))
@@ -151,11 +152,21 @@ func (c *Client) listAll(ctx context.Context, path string, extra url.Values, cou
 			}
 			// A row that has already been seen means the endpoint is not
 			// paging (or is paging past its end): stop rather than loop.
+			// Rows without an id use their canonical JSON as the key too —
+			// otherwise an endpoint that ignores offset could repeat rows
+			// forever once the short-page stop is bypassed by the clamped
+			// page walk below.
+			key := ""
 			if id, ok := m["id"].(string); ok && id != "" {
-				if seen[id] {
+				key = "id:" + id
+			} else if b, err := json.Marshal(m); err == nil {
+				key = "row:" + string(b)
+			}
+			if key != "" {
+				if seen[key] {
 					return out, serverTotal, nil
 				}
-				seen[id] = true
+				seen[key] = true
 			}
 			out = append(out, m)
 		}
@@ -164,9 +175,23 @@ func (c *Client) listAll(ctx context.Context, path string, extra url.Values, cou
 		if counted && serverTotal > 0 && len(out) >= serverTotal {
 			return out, serverTotal, nil
 		}
-		if len(rows) < page {
+		if len(rows) == 0 {
 			break
 		}
+		if len(rows) < page {
+			// A short page normally means the end. But when the server
+			// reported MORE rows than we have read, it clamped our page
+			// size (the 5.3 Agent audit endpoints cap a page at 100): the
+			// rows so far are a window, not the collection. Continue from
+			// the rows it actually returned; the seen-key check above
+			// stops an endpoint that ignores offset.
+			if counted && serverTotal > len(out) {
+				offset += len(rows)
+				continue
+			}
+			break
+		}
+		offset += len(rows)
 	}
 	return out, serverTotal, nil
 }
