@@ -7,20 +7,21 @@
 
 ### 变更
 
-- **能力清单 Since 预解析**：`initSince()` 在包初始化时把每个声明的 `Since` 解析成 `Release`，
-  `State()` 不再每次重新解析常量字符串；畸形 `Since` 仍按 `CapabilityUnknown` 处理。
-- **`Release.IsZero()`**：区分「未建立 release」与「零值」。
-
 ### 已知缺口（本轮新登记，**未修**）
 
 ### 新增
 
-- 探测测试：public/open 成功后不再触发回退的 chat-ai 探测；public/open 404/500 时正确回退；
-  `ValidateVersionSetting` 覆盖首尾空白/大小写；所有 `Since` 声明格式自检。
-
 ### 修复
 
+## [0.23.0] - 2026-12-24
+### 变更
+- **能力清单 Since 预解析**：`initSince()` 在包初始化时把每个声明的 `Since` 解析成 `Release`，
+  `State()` 不再每次重新解析常量字符串；畸形 `Since` 仍按 `CapabilityUnknown` 处理。
+- **`Release.IsZero()`**：区分「未建立 release」与「零值」。
 
+### 新增
+- 探测测试：public/open 成功后不再触发回退的 chat-ai 探测；public/open 404/500 时正确回退；
+  `ValidateVersionSetting` 覆盖首尾空白/大小写；所有 `Since` 声明格式自检。
 ## [0.22.0] - 2026-12-24
 ### 变更
 - **能力清单扩展（JumpServer 5.3.0 对齐）**：新增 `CapSecurityOverview`（个人安全凭据概览
