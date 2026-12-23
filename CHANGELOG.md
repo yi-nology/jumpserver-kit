@@ -7,11 +7,20 @@
 
 ### 变更
 
+- **能力清单扩展（JumpServer 5.3.0 对齐）**：新增 `CapSecurityOverview`（个人安全凭据概览
+  `/authentication/security-overview/`，Since 5.3.0）与 `CapUserCredentials`（管理员视角的
+  用户凭据总览 `/audits/user-credentials/`，Since 5.3.0），各带代价与缺失建议；真实机
+  5.2.1 上为 absent、只知代次时为 unknown。
+
 ### 已知缺口（本轮新登记，**未修**）
 
 ### 新增
 
+- **`Profile.Capabilities()`**：按声明顺序返回每个能力的声明信息（Capability / Const / Name /
+  Since）与三态 State（`CapabilityStatus`），供状态/诊断答复渲染能力表，避免调用方再抄一份清单。
+
 ### 修复
+
 
 ## [0.21.0] - 2026-12-23
 ### 变更
