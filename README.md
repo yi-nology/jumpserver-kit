@@ -55,6 +55,27 @@ RPC 面（kitex/thrift）、serve 生命周期、结果整形与输出契约、�
 这个仓已经吃过两次亏 —— 两套脱敏词表差 14 条、两套 audit 检查漂移。
 **要加词就加 `pkg/redact` 那一份。**
 
+### 2.1 JumpServer 版本与能力（`pkg/jmsapi`）
+
+差异只有一张清单：`pkg/jmsapi/capability.go` 的 `capabilityDecls`。
+
+| 能力键 | Const | 代次 / Since | 用途 |
+|---|---|---|---|
+| `chat_ai_delegation` | `CapDelegation` | v5 / 5.0.0 | 一次性 Chat AI 委派凭据 |
+| `agent_mcp_audit` | `CapAgentAudit` | v5 / 5.3.0 | Agent / MCP 会话与操作审计 |
+| `agent_mcp_clients` | `CapAgentClients` | v5 / 5.3.0 | 个人 Agent / MCP 客户端清单 |
+| `agent_log_category` | `CapLogCategory` | v5 / 5.3.0 | 会话 / 文件传输的 agent/user 分类过滤 |
+| `security_overview` | `CapSecurityOverview` | v5 / 5.3.0 | 个人安全凭据概览 |
+| `user_credentials` | `CapUserCredentials` | v5 / 5.3.0 | 用户凭据总览 |
+
+三态 present / absent / unknown（不折叠成布尔）；5.3 只读工具用 `Present`（unknown 则拒绝），
+委派凭据用 `MayPresent`（unknown 视为有）。版本由 `JUMPSERVER_VERSION`（`auto` / `v4` / `v5` /
+精确 release）或免认证探测 `GET /api/v1/settings/public/open/` 得出。
+
+凭据形态两版通用：`Authorization: Token <PrivateToken>`（v4 / v5 都认，但两版都没有创建 / 读取
+PrivateToken 的 API）或 `POST /api/v1/authentication/auth/` 账号密码登录换 Bearer（会过期）。
+面向使用者的按版本指南在两个服务仓：`jumpserver-mgmt/docs/USAGE.md`、`jumpserver-exec/docs/USAGE.md`。
+
 ---
 
 ## 3. 怎么用
@@ -146,6 +167,7 @@ require 里的版本号变成一句空话。
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 怎么参与：跑测试、改协议层、提交约定 |
 | [`SECURITY.md`](SECURITY.md) | 漏洞报告与凭据处理纪律 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 三仓的边界与依赖方向 |
+| [`llms.txt`](llms.txt) | 给 LLM 的仓库速览（机器事实、能力清单、凭据事实、文档链接） |
 
 ---
 

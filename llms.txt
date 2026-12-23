@@ -1,0 +1,51 @@
+# jumpserver-kit
+
+> 两个 JumpServer MCP 服务（jumpserver-mgmt、jumpserver-exec）共用的 Go 库：JumpServer 协议层、工具注册与门禁、HTTP/RPC 面、输出契约、调用留痕、脱敏、版本与能力模型。不是可执行程序。
+
+## 机器事实
+
+- module: `github.com/yi-nology/jumpserver-kit`
+- version: `v0.23.0`
+- Go: 1.27.x
+- 消费方: `jumpserver-mgmt` v0.24.0、`jumpserver-exec` v0.27.0（都 require kit v0.23.0）
+
+## 主要包
+
+| 包 | 用途 |
+|---|---|
+| `pkg/jmsapi` | JumpServer 协议层：端点表、认证头、登录换 Bearer（`POST /api/v1/authentication/auth/`）、连接令牌、版本探测、能力清单 |
+| `pkg/reg` | 工具注册与门禁（唯一注册入口）：confirm 规则、风险侧、留痕挂钩、schema 捕获 |
+| `pkg/httpapi` | HTTP 面：REST `/api/v1/…` + MCP over streamable HTTP `/mcp`（Bearer，无匿名） |
+| `pkg/rpcapi` | kitex/thrift RPC 面（逐调用 token，无匿名） |
+| `pkg/faces` | serve 生命周期（stdio / http / rpc / all） |
+| `pkg/render` | 结果整形 + 输出契约（JSON Schema 校验） |
+| `pkg/risk` | 命令风险分类（真 shell AST 解析） |
+| `pkg/audit` | 工具调用留痕（每进程 JSONL） |
+| `pkg/redact` | 凭据脱敏（唯一词表） |
+| `pkg/errs` | 失败分类 |
+| `pkg/arch` / `pkg/contractscan` | 架构 / 契约守卫的机械 |
+| `model/jms` + `idl/jms` | 共用词汇（thrift 定义与生成物） |
+
+## JumpServer 版本与能力（pkg/jmsapi/capability.go）
+
+| 能力键 | Const | 代次 / Since |
+|---|---|---|
+| `chat_ai_delegation` | `CapDelegation` | v5 / 5.0.0 |
+| `agent_mcp_audit` | `CapAgentAudit` | v5 / 5.3.0 |
+| `agent_mcp_clients` | `CapAgentClients` | v5 / 5.3.0 |
+| `agent_log_category` | `CapLogCategory` | v5 / 5.3.0 |
+| `security_overview` | `CapSecurityOverview` | v5 / 5.3.0 |
+| `user_credentials` | `CapUserCredentials` | v5 / 5.3.0 |
+
+- 三态：present / absent / unknown（不折叠成布尔）。5.3 只读工具用 `Present`（unknown 则拒绝）；委派凭据用 `MayPresent`（unknown 视为有）。
+- 版本来源：`JUMPSERVER_VERSION`（`auto` | `v4` | `v5` | 精确 release 如 `v5.3.0`、`v5.2.1-ce`）；`auto` 先免认证 `GET /api/v1/settings/public/open/` 读 `INTERFACE.version`，失败回退代次双探测。
+- 凭据事实：`Authorization: Token <PrivateToken>` 在 v4 / v5 都有效，但两版都**没有创建 / 读取 PrivateToken 的 API**（需要堡垒机主机 Django shell）；`POST /api/v1/authentication/auth/` 用账号密码换 Bearer 在 v4 / v5 都有（会过期）。
+
+## 文档
+
+- [README.md](https://github.com/yi-nology/jumpserver-kit/blob/main/README.md): 仓库说明与包清单
+- [docs/ARCHITECTURE.md](https://github.com/yi-nology/jumpserver-kit/blob/main/docs/ARCHITECTURE.md): 三仓边界、依赖方向、跨仓守卫
+- [jumpserver-mgmt/docs/USAGE.md](https://github.com/yi-nology/jumpserver-mgmt/blob/main/docs/USAGE.md): 管理面按 JumpServer 版本的使用指南
+- [jumpserver-exec/docs/USAGE.md](https://github.com/yi-nology/jumpserver-exec/blob/main/docs/USAGE.md): 执行面按 JumpServer 版本的使用指南
+- [jumpserver-mgmt 的 version-compat.md](https://github.com/yi-nology/jumpserver-mgmt/blob/main/skills/jumpserver-ops/references/version-compat.md): v4 / v5 / 5.3 差异全表
+- [SECURITY.md](https://github.com/yi-nology/jumpserver-kit/blob/main/SECURITY.md) · [CHANGELOG.md](https://github.com/yi-nology/jumpserver-kit/blob/main/CHANGELOG.md) · [CONTRIBUTING.md](https://github.com/yi-nology/jumpserver-kit/blob/main/CONTRIBUTING.md)
