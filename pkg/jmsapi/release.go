@@ -130,6 +130,13 @@ func (r Release) SameRelease(other Release) bool {
 	return r.Major == other.Major && r.Minor == other.Minor && r.Patch == other.Patch
 }
 
+// IsZero reports whether the release carries no parsed version. It lets a
+// caller tell "no release established" from "a release whose string happens
+// to be empty" without comparing against a zero struct.
+func (r Release) IsZero() bool {
+	return r.Generation == "" && r.Major == 0 && r.Minor == 0 && r.Patch == 0
+}
+
 // String renders the release for a human: the raw value when it was parsed
 // from one, the canonical vX.Y.Z form otherwise.
 func (r Release) String() string {

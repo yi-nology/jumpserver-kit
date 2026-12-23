@@ -154,6 +154,33 @@ type CapabilityDecl struct {
 	// API the remedy is to upgrade the deployment. Empty falls back to the
 	// delegation wording for compatibility with the one original row.
 	AbsenceAdvice string
+
+	// sinceRelease is Since parsed once at package init, so State (called on
+	// every status row and every gate) does not re-parse a constant string.
+	// sinceParsed is false when Since is empty; sinceOK is false when Since
+	// is malformed (that capability then answers Unknown, never Present).
+	sinceRelease Release
+	sinceParsed  bool
+	sinceOK      bool
+}
+
+// initSince parses every declaration's Since once. A malformed Since is not
+// a startup panic: the capability simply answers Unknown (fail-closed for
+// reporting and for a Present gate), which is the documented behavior.
+func initSince() {
+	for i := range capabilityDecls {
+		capabilityDecls[i].sinceRelease = Release{}
+		capabilityDecls[i].sinceParsed = false
+		capabilityDecls[i].sinceOK = false
+		if capabilityDecls[i].Since == "" {
+			continue
+		}
+		capabilityDecls[i].sinceParsed = true
+		if rel, ok := ParseRelease(capabilityDecls[i].Since); ok {
+			capabilityDecls[i].sinceRelease = rel
+			capabilityDecls[i].sinceOK = true
+		}
+	}
 }
 
 // capabilityDecls is THE difference list.
@@ -254,6 +281,8 @@ func (p Profile) Capabilities() []CapabilityStatus {
 	return out
 }
 
+func init() { initSince() }
+
 // CapabilityDeclarations returns the difference list.
 //
 // It is exported for the mechanical guard in internal/arch, which watches the
@@ -286,15 +315,15 @@ func capabilityAvailable(decl CapabilityDecl, generation Version, release Releas
 	if !listed {
 		return CapabilityAbsent
 	}
-	if decl.Since == "" {
+	if !decl.sinceParsed {
 		return CapabilityPresent
 	}
-	since, ok := ParseRelease(decl.Since)
-	if !ok {
+	if !decl.sinceOK {
 		// A malformed declaration must not silently read as "present": the
 		// version difference it describes is not being checked.
 		return CapabilityUnknown
 	}
+	since := decl.sinceRelease
 	// A capability available from the first release of a generation can be
 	// answered from the generation alone (v5 has delegation regardless of
 	// the minor release).

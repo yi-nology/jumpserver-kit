@@ -87,6 +87,21 @@ func TestReleaseAtLeastComparesNumerically(t *testing.T) {
 	}
 }
 
+func TestReleaseIsZero(t *testing.T) {
+	if !(Release{}).IsZero() {
+		t.Error("zero Release must report IsZero")
+	}
+	if mustRelease(t, "v5.3.0-ce").IsZero() {
+		t.Error("a parsed release must not report IsZero")
+	}
+	// A failed parse returns the zero value, so callers can rely on IsZero
+	// to mean "not established".
+	rel, ok := ParseRelease("latest")
+	if ok || !rel.IsZero() {
+		t.Errorf("ParseRelease(latest) = %+v, %v; want zero + false", rel, ok)
+	}
+}
+
 // The public settings endpoint is the FIRST probe: one unauthenticated GET
 // and it carries the exact release (not just a generation).
 func TestPublicSettingsDetectsTheExactReleaseInOneRequest(t *testing.T) {
@@ -309,7 +324,7 @@ func TestVersionReportCarriesReleaseAndWarnsOnMismatch(t *testing.T) {
 }
 
 func TestValidateVersionSetting(t *testing.T) {
-	for _, ok := range []string{"", "auto", "v4", "v5", "v5.3.0", "v4.10.19-ce", "V5.3.0"} {
+	for _, ok := range []string{"", "auto", "v4", "v5", "v5.3.0", "v4.10.19-ce", "V5.3.0", "  v5.3.0  ", "\tV4.10.19-CE\n"} {
 		if err := ValidateVersionSetting(ok); err != nil {
 			t.Errorf("ValidateVersionSetting(%q) = %v, want nil", ok, err)
 		}
@@ -346,6 +361,78 @@ func TestProfileCapabilitiesListsEveryDeclaredCapability(t *testing.T) {
 			if st.State != tc.profile.State(st.Capability) {
 				t.Errorf("%s: %s state = %v, want %v", tc.name, st.Capability, st.State, tc.profile.State(st.Capability))
 			}
+		}
+	}
+}
+
+// The public-settings probe is the only probe when it answers: the fallback
+// chat-ai comparison must not be sent at all.
+func TestPublicSettingsAnswerDoesNotTouchTheFallbackProbe(t *testing.T) {
+	var chatHits, missingHits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1" + string(ResPublicOpen):
+			_, _ = w.Write([]byte(`{"INTERFACE":{"version":"v5.2.1-ce"}}`))
+		case "/api/v1" + string(ResChatAI):
+			chatHits++
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/api/v1" + string(ResProbeMissing):
+			missingHits++
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := New(Options{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if _, err := c.detect(context.Background()); err != nil {
+		t.Fatalf("detect: %v", err)
+	}
+	if chatHits != 0 || missingHits != 0 {
+		t.Errorf("fallback probe ran despite a successful public probe (chat=%d missing=%d)", chatHits, missingHits)
+	}
+}
+
+// A public endpoint that answers 404/500 (blocked by a proxy, or an older
+// path) falls back to the generation probe rather than failing detection.
+func TestPublicSettingsHTTPErrorFallsBack(t *testing.T) {
+	for _, code := range []int{http.StatusNotFound, http.StatusInternalServerError} {
+		var chatHits int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1" + string(ResPublicOpen):
+				w.WriteHeader(code)
+			case "/api/v1" + string(ResChatAI):
+				chatHits++
+				w.WriteHeader(http.StatusUnauthorized)
+			case "/api/v1" + string(ResProbeMissing):
+				w.WriteHeader(http.StatusNotFound)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		c := New(Options{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+		det, err := c.detect(context.Background())
+		srv.Close()
+		if err != nil {
+			t.Fatalf("public %d: detect: %v", code, err)
+		}
+		if det.version != VersionV5 || det.releaseKnown {
+			t.Errorf("public %d: detection = %+v, want v5 with unknown release", code, det)
+		}
+		if chatHits == 0 {
+			t.Errorf("public %d: fallback chat-ai probe was not asked", code)
+		}
+	}
+}
+
+func TestCapabilitySinceDeclarationsAreWellFormed(t *testing.T) {
+	for _, decl := range CapabilityDeclarations() {
+		if decl.Since == "" {
+			continue
+		}
+		if _, ok := ParseRelease(decl.Since); !ok {
+			t.Errorf("capability %s has malformed Since %q", decl.Capability, decl.Since)
 		}
 	}
 }
