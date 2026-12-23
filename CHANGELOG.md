@@ -7,6 +7,14 @@
 
 ### 变更
 
+### 已知缺口（本轮新登记，**未修**）
+
+### 新增
+
+### 修复
+
+## [0.21.0] - 2026-12-23
+### 变更
 - **精确 release 探测 + 版本化能力（JumpServer 5.3.0 对齐）**：
   - 新增 `Release`（`ParseRelease` / `AtLeast` / `SameRelease`），解析
     `v5.2.1-ce` / `v4.10.19-ce` / `5.2.1`（major 限 4/5，版本后缀只认字母数字）；
@@ -27,17 +35,10 @@
   `ResUserAgentClients` / `ResSecurityOverview` / `ResUserCredentials` /
   `ResSettingsSearch` / `ResPublicOpen`），修正「全部端点 v4/v5 同路径」的过时注释。
 
-### 已知缺口（本轮新登记，**未修**）
-
 ### 新增
-
 - 测试：`release_test.go`（解析/比较、public/open 单请求无 Authorization、回退探测、
   按 release 的能力状态、报告/doctor 文案、配置值校验）与 `list_walk_test.go`
   （夹断页续翻 / 忽略 offset 停止）。
-
-### 修复
-
-
 ## [0.20.2] - 2026-12-20
 ### 变更
 - **`github.com/oekit/pkg` `v0.84.0` → `v0.85.0`**（依赖地板追平；同步 `script/restore-go-modcache.sh`）。
