@@ -226,10 +226,14 @@ func TestCapabilitiesByRelease(t *testing.T) {
 		{"v5.2.1 agent audit", p521, CapAgentAudit, CapabilityAbsent},
 		{"v5.2.1 agent clients", p521, CapAgentClients, CapabilityAbsent},
 		{"v5.2.1 log category", p521, CapLogCategory, CapabilityAbsent},
+		{"v5.2.1 security overview", p521, CapSecurityOverview, CapabilityAbsent},
+		{"v5.2.1 user credentials", p521, CapUserCredentials, CapabilityAbsent},
 		{"v5.3.0 delegation", p530, CapDelegation, CapabilityPresent},
 		{"v5.3.0 agent audit", p530, CapAgentAudit, CapabilityPresent},
 		{"v5.3.0 agent clients", p530, CapAgentClients, CapabilityPresent},
 		{"v5.3.0 log category", p530, CapLogCategory, CapabilityPresent},
+		{"v5.3.0 security overview", p530, CapSecurityOverview, CapabilityPresent},
+		{"v5.3.0 user credentials", p530, CapUserCredentials, CapabilityPresent},
 		{"v4 delegation", p4, CapDelegation, CapabilityAbsent},
 		{"v4 agent audit", p4, CapAgentAudit, CapabilityAbsent},
 		{"bare v5 delegation", p5gen, CapDelegation, CapabilityPresent},
@@ -313,6 +317,35 @@ func TestValidateVersionSetting(t *testing.T) {
 	for _, bad := range []string{"v3", "v6.0.0", "latest", "v5.x", "v4.10.20-?"} {
 		if err := ValidateVersionSetting(bad); err == nil {
 			t.Errorf("ValidateVersionSetting(%q) accepted an invalid value", bad)
+		}
+	}
+}
+
+// Capabilities() lists every declaration in declaration order, with the
+// three-valued state per profile, so reports do not need a second copy of
+// the capability list.
+func TestProfileCapabilitiesListsEveryDeclaredCapability(t *testing.T) {
+	decls := CapabilityDeclarations()
+	for _, tc := range []struct {
+		name    string
+		profile Profile
+	}{
+		{"v4", profileOfRelease(mustRelease(t, "v4.10.19-ce"))},
+		{"v5.2.1", profileOfRelease(mustRelease(t, "v5.2.1-ce"))},
+		{"v5.3.0", profileOfRelease(mustRelease(t, "v5.3.0-ce"))},
+		{"unknown", unknownProfile()},
+	} {
+		got := tc.profile.Capabilities()
+		if len(got) != len(decls) {
+			t.Fatalf("%s: %d capabilities, want %d", tc.name, len(got), len(decls))
+		}
+		for i, st := range got {
+			if st.Capability != decls[i].Capability || st.Const != decls[i].Const || st.Name != decls[i].Name || st.Since != decls[i].Since {
+				t.Errorf("%s: capability[%d] = %+v, want %+v", tc.name, i, st, decls[i])
+			}
+			if st.State != tc.profile.State(st.Capability) {
+				t.Errorf("%s: %s state = %v, want %v", tc.name, st.Capability, st.State, tc.profile.State(st.Capability))
+			}
 		}
 	}
 }

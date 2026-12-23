@@ -64,6 +64,19 @@ const (
 	// On older deployments those parameters are not declared and are silently
 	// ignored, so a caller must NOT send them without this capability.
 	CapLogCategory Capability = "agent_log_category"
+
+	// CapSecurityOverview is the personal security credential overview
+	// introduced in JumpServer 5.3.0 (/authentication/security-overview/):
+	// the caller's login/asset sessions and credential counts (access keys,
+	// temp tokens, connection tokens, SSH keys, passkeys, access tokens, MFA).
+	CapSecurityOverview Capability = "security_overview"
+
+	// CapUserCredentials is the administrative user-credential overview
+	// introduced in JumpServer 5.3.0 (/audits/user-credentials/): per-user
+	// counts of enabled/total SSH keys, access keys and passkeys plus whether
+	// a private token exists (rbac.view_usercredential). A read model for
+	// credential hygiene reviews.
+	CapUserCredentials Capability = "user_credentials"
 )
 
 // CapabilityDecl is everything the repository knows about ONE capability.
@@ -190,6 +203,55 @@ var capabilityDecls = []CapabilityDecl{
 		AbsenceAdvice: "upgrade JumpServer to 5.3.0 or later; the agent/user category filter " +
 			"was introduced in 5.3.0",
 	},
+	{
+		Capability: CapSecurityOverview,
+		Name:       "personal security credential overview",
+		Const:      "CapSecurityOverview",
+		Versions:   []Version{VersionV5},
+		Since:      "5.3.0",
+		Cost:       "the caller's active sessions and credential counts cannot be read in one place",
+		AbsenceAdvice: "upgrade JumpServer to 5.3.0 or later; the personal security overview " +
+			"was introduced in 5.3.0",
+	},
+	{
+		Capability: CapUserCredentials,
+		Name:       "user credential overview",
+		Const:      "CapUserCredentials",
+		Versions:   []Version{VersionV5},
+		Since:      "5.3.0",
+		Cost:       "per-user credential counts (SSH keys, access keys, passkeys, private token) cannot be listed",
+		AbsenceAdvice: "upgrade JumpServer to 5.3.0 or later; the user credential overview " +
+			"was introduced in 5.3.0",
+	},
+}
+
+// CapabilityStatus is one declared capability together with its state for a
+// Profile. It is the reporting shape: keep the declaration's name and Since
+// beside the state so a caller can render a capability table without keeping
+// a second copy of the declarations.
+type CapabilityStatus struct {
+	Capability Capability
+	Const      string
+	Name       string
+	Since      string
+	State      CapabilityState
+}
+
+// Capabilities returns every declared capability and its three-valued state,
+// in declaration order. It is the helper for status/diagnostic answers: the
+// order is stable, and there is still no boolean twin (unknown stays unknown).
+func (p Profile) Capabilities() []CapabilityStatus {
+	out := make([]CapabilityStatus, 0, len(capabilityDecls))
+	for _, decl := range capabilityDecls {
+		out = append(out, CapabilityStatus{
+			Capability: decl.Capability,
+			Const:      decl.Const,
+			Name:       decl.Name,
+			Since:      decl.Since,
+			State:      p.State(decl.Capability),
+		})
+	}
+	return out
 }
 
 // CapabilityDeclarations returns the difference list.
