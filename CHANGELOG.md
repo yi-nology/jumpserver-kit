@@ -13,6 +13,10 @@
 
 ### 修复
 
+- 恢复 `google.golang.org/genproto` facade 间接依赖（`v0.0.0-20240227224415-6ceb2ff114de`）到 go.mod / go.sum / restore 清单：
+  2026-12-24 地板波的 `go mod tidy` 把它删掉了，三仓 go.work 工作区模式的 MVS 回落旧版 genproto，
+  与 `googleapis/rpc` 冲突（ambiguous import …/googleapis/rpc/status），Guard mutations 全灭（与 61c78b4 同因）。
+
 ## [0.23.1] - 2026-12-24
 ### 变更
 - 文档：README「JumpServer 版本与能力」补充认证方式边界（SSH 公钥仅 koko 登录、REST 只认 PrivateToken / 登录 Bearer）；`llms.txt` 同步。
