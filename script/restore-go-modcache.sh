@@ -73,7 +73,7 @@ MODULES=(
   "github.com/oekit/bootstrap@v0.9.2"
   "github.com/oekit/concurrency@v0.55.0"
   "github.com/oekit/core@v0.25.0"
-  "github.com/oekit/kitex@v0.14.0"
+  "github.com/oekit/kitex@v0.14.1"
   "github.com/oekit/logx@v0.19.0"
   "github.com/oekit/pkg@v0.90.0"
   "github.com/petermattis/goid@v0.0.0-20261217195242-a75ce129392c"
