@@ -7,6 +7,9 @@
 
 ### 变更
 
+- 文档：README「JumpServer 版本与能力」补充认证方式边界（SSH 公钥仅 koko 登录、REST 只认 PrivateToken / 登录 Bearer）；`llms.txt` 同步。
+- 依赖地板追平（oekit BOM v0.16.14）。
+
 ### 已知缺口（本轮新登记，**未修**）
 
 ### 新增

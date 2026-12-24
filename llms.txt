@@ -39,7 +39,7 @@
 
 - 三态：present / absent / unknown（不折叠成布尔）。5.3 只读工具用 `Present`（unknown 则拒绝）；委派凭据用 `MayPresent`（unknown 视为有）。
 - 版本来源：`JUMPSERVER_VERSION`（`auto` | `v4` | `v5` | 精确 release 如 `v5.3.0`、`v5.2.1-ce`）；`auto` 先免认证 `GET /api/v1/settings/public/open/` 读 `INTERFACE.version`，失败回退代次双探测。
-- 凭据事实：`Authorization: Token <PrivateToken>` 在 v4 / v5 都有效，但两版都**没有创建 / 读取 PrivateToken 的 API**（需要堡垒机主机 Django shell）；`POST /api/v1/authentication/auth/` 用账号密码换 Bearer 在 v4 / v5 都有（会过期）。
+- 凭据事实：`Authorization: Token <PrivateToken>` 在 v4 / v5 都有效，但两版都**没有创建 / 读取 PrivateToken 的 API**（需要堡垒机主机 Django shell）；`POST /api/v1/authentication/auth/` 用账号密码换 Bearer 在 v4 / v5 都有（会过期）。SSH 公钥只用于 koko(2222) 终端登录（两版都登记在 SSHKey 表，不是 REST 凭据）；两版 DRF 认证类没有公钥认证，另支持 AK/SK Signature 与 OAuth2（本仓服务未用）。
 
 ## 文档
 
