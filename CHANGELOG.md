@@ -7,15 +7,16 @@
 
 ### 变更
 
-- 文档：README「JumpServer 版本与能力」补充认证方式边界（SSH 公钥仅 koko 登录、REST 只认 PrivateToken / 登录 Bearer）；`llms.txt` 同步。
-- 依赖地板追平（oekit BOM v0.16.14）。
-
 ### 已知缺口（本轮新登记，**未修**）
 
 ### 新增
 
 ### 修复
 
+## [0.23.1] - 2026-12-24
+### 变更
+- 文档：README「JumpServer 版本与能力」补充认证方式边界（SSH 公钥仅 koko 登录、REST 只认 PrivateToken / 登录 Bearer）；`llms.txt` 同步。
+- 依赖地板追平（oekit BOM v0.16.14）。
 ## [0.23.0] - 2026-12-24
 ### 变更
 - **能力清单 Since 预解析**：`initSince()` 在包初始化时把每个声明的 `Since` 解析成 `Release`，
