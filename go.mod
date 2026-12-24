@@ -29,11 +29,11 @@ require (
 	github.com/oagentkit/guardx v0.34.0
 	github.com/oagentkit/tools v0.21.0
 	github.com/oekit/bootstrap v0.9.2
-	github.com/oekit/concurrency v0.52.0
-	github.com/oekit/core v0.23.1
-	github.com/oekit/kitex v0.12.1
-	github.com/oekit/logx v0.16.0
-	github.com/oekit/pkg v0.85.0
+	github.com/oekit/concurrency v0.55.0
+	github.com/oekit/core v0.25.0
+	github.com/oekit/kitex v0.13.0
+	github.com/oekit/logx v0.19.0
+	github.com/oekit/pkg v0.89.0
 	github.com/pquerna/otp v1.5.0
 	golang.org/x/time v0.16.0
 	gopkg.in/yaml.v3 v3.0.1
@@ -81,7 +81,6 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
-	google.golang.org/genproto v0.0.0-20240227224415-6ceb2ff114de // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261214173527-5f09e1c32006 // indirect
 	google.golang.org/grpc v1.86.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
