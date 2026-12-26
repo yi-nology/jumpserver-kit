@@ -16,8 +16,8 @@
 为什么它在仓里（而不是继续靠 memory 里的清单）：这条链有 20+ 步，顺序错一步
 就假红——「先 build 再打 tag」会被版本守卫拦、「go mod download 不带
 GOWORK=off」会被 go.work 静默跳过、「publish 完不改 mcp.json」会让真调
-永远打在旧二进制上。每一步的坑都是真踩过的；踩过的坑应该变成代码，不是
-变成下一次还会再踩的记忆。
+永远打在旧二进制上（连接文件指向稳定指针 current 之后，这一步只需要做一次）。
+每一步的坑都是真踩过的；踩过的坑应该变成代码，不是变成下一次还会再踩的记忆。
 
 链的形状（服务仓；底座 = 预检 → CHANGELOG 切段 → tag → push）：
     1.  预检：工作树干净、在 main、tag 不存在
@@ -37,9 +37,13 @@ GOWORK=off」会被 go.work 静默跳过、「publish 完不改 mcp.json」会�
         （0.12.0 首发的实录）
     10. push main + tag（网络抖动是这条链的日常：3 次退避重试，
         只对传输类失败重试，远端拒绝直接停）
-    11. publish-mcp.py（新时间戳目录，不覆盖旧二进制）
-    12. 改 ~/.minimax/mcp.json 的 command 指向新目录
-    13. JSON-RPC 冒烟（运行时目录复验）：tools/list 数工具 + exec 多验
+    11. publish-mcp.py（新时间戳目录，不覆盖旧二进制；成功后把
+        <运行时根>/current 软链换靶到新目录）
+    12. ~/.minimax/mcp.json：把跟随本服务的条目（正主、已指着 current 的、与正主
+        指着同一目录的 —— 如 jms-exec-1060）指到新版本；能迁就迁到 current ⇒
+        以后每次发版都不再改这个文件。指着别的时间戳目录的条目是钉版，不动。
+        ⚠️ current 没真的指到新目录时不迁（条目指时间戳路径），绝不指死路径
+    13. JSON-RPC 冒烟（经 current 复验）：tools/list 数工具 + exec 多验
         一次 dry_run（环境变量从 mcp.json 该 server 的 env 块继承——
         脚本不碰凭据，只复用配置里已有的）
 
@@ -315,8 +319,25 @@ def publish(repo):
     return m.group(1)
 
 
+def stable_path(binary_path):
+    """时间戳路径 → 同一运行时根下的稳定指针（…/current/<bin>）。"""
+    head, bin_name = os.path.split(binary_path)
+    return os.path.join(os.path.dirname(head), "current", bin_name)
+
+
 def repoint_mcp_config(server_name, binary_path):
-    step(f"改 {MCP_JSON} 的 command 指向新目录")
+    """把 mcp.json 里**跟随本服务**的条目指到这次的版本（能迁移就迁到稳定指针 current）。
+
+    跟随者 = 名叫 server_name 的那条、已经指着 current 的条目、以及**与它指着同一个
+    时间戳目录**的条目（jms-exec-1060 这类：同一个二进制、同一版）。指向别的目录的
+    条目是人家**钉版**（对照 / 灰度），不动；根目录之外（PATH 上、自己复制出去的
+    某一版）的也不碰。
+    ⚠️ 只在 current **真的**指到这次发布的目录时才迁移：publish 建不了软链时它不换靶
+    （且不算发布失败）⇒ 那就把条目指到时间戳路径（回到从前的做法），绝不让人去指一个
+    不存在的 current。
+    ⚠️ 迁移之后**每次发版不再改这个文件**：publish-mcp.py 换靶，重启会话即新版。
+    """
+    step(f"{MCP_JSON}：跟随本服务的条目迁移到 current")
     cfg = json.load(open(MCP_JSON, encoding="utf-8"))
 
     def find(o):
@@ -338,11 +359,44 @@ def repoint_mcp_config(server_name, binary_path):
     entry = find(cfg)
     if entry is None:
         raise SystemExit(f"❌ {MCP_JSON} 里找不到 server {server_name!r}，停住（手工接线，别猜）。")
-    print(f"  {entry['command']}\n  → {binary_path}")
-    if not DRY:
-        entry["command"] = binary_path
+    if DRY:
+        # 占位路径推不出运行时根（会变成 "/"，把谁的条目都列成「迁移」）⇒ 干跑只说明意图。
+        print(f"  (--dry) 把 {server_name} 与同目录的跟随条目指到新版本；钉着别的时间戳目录的条目不动")
+        return entry
+    root = os.path.dirname(os.path.dirname(binary_path)) + os.sep
+    stable = stable_path(binary_path)
+    pointed = os.path.realpath(stable) == os.path.realpath(binary_path)
+    target = stable if pointed else binary_path
+    if not pointed:
+        print("  ⚠️ current 没有指到这次的目录（见上一步 publish 的输出）⇒ 条目指向时间戳路径")
+    was = entry["command"]            # 正主迁移前指着的目录：与它相同的都是跟随者
+    changed, pinned = [], []
+
+    def migrate(o, key=""):
+        if isinstance(o, dict):
+            cmd = o.get("command")
+            under_root = isinstance(cmd, str) and cmd.startswith(root)
+            follower = key == server_name or cmd == stable or (under_root and cmd == was)
+            if isinstance(cmd, str) and cmd != target and follower:
+                print(f"  {key}: {cmd}\n  → {target}")
+                changed.append(key)
+                o["command"] = target
+            elif under_root and cmd != target:
+                pinned.append(f"{key}: {cmd}")       # 指着别的目录 ⇒ 钉版，不动
+            for k, v in o.items():
+                migrate(v, k)
+        elif isinstance(o, list):
+            for v in o:
+                migrate(v, key)
+
+    migrate(cfg)
+    if changed:
         json.dump(cfg, open(MCP_JSON, "w", encoding="utf-8"),
                   ensure_ascii=False, indent=2)
+    else:
+        print(f"  都已经指着 {target}（不用改）")
+    for line in pinned:
+        print(f"  钉版不动：{line}")
     return entry
 
 
@@ -567,10 +621,18 @@ def main():
     runtime_entry = dict(entry)
     runtime_entry["env"] = {k: v for k, v in entry.get("env", {}).items()
                             if k not in ("JMS_HTTP_ADDR", "JMS_HTTP_TOKEN")}
-    smoke(MCP_SERVER_NAME[which], runtime_entry, which, label="运行时目录复验")
+    # 冒烟走连接文件**真正启动**的那条路径：迁移之后是稳定指针；publish 没能换靶
+    # （建不了软链）时条目指着时间戳路径，就验它 —— 判据与 repoint_mcp_config 同一条。
+    via = stable_path(binary)
+    if os.path.realpath(via) != os.path.realpath(binary):
+        via = binary
+    runtime_entry["command"] = via
+    smoke(MCP_SERVER_NAME[which], runtime_entry, which,
+          label="运行时目录复验" + ("（经 current）" if via != binary else ""))
 
     want = TOOL_COUNT[which]
     print(f"\n✅ {which} v{version} 全链走完：tag 已推、二进制 {binary}")
+    print(f"   连接文件启动的是 {via}")
     print(f"   工具数应为 {want}（冒烟输出对不上就回查 policy 守卫）")
     print("⚠️ 需要重启会话才生效：MCP 工具目录是客户端启动时缓存的。")
 

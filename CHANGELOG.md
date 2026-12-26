@@ -6,8 +6,20 @@
 ## [Unreleased]
 
 ### 变更
+- `script/release.py`：发服务时不再每次改写 `~/.minimax/mcp.json` 的 `command`，而是把
+  **跟随本服务的条目迁移到稳定指针** `…-runtime/current/<bin>` —— 跟随者 = 正主（`jms-exec` / `jumpserver`）、
+  已指着 `current` 的、与正主指着同一时间戳目录的（`jms-exec-1060` 这类）；指着别的目录的条目是钉版，不动；
+  根目录外的不碰。⚠️ 只在 `current` **真的**指到这次发布的目录时才迁（`realpath` 比对）：publish 建不了软链时
+  它不换靶且不算失败 ⇒ 条目退回时间戳路径，绝不指一个不存在的 `current`。冒烟走同一条判据选出的路径；
+  `--dry` 不再拿占位路径去列「迁移」。此后每次发版都不再需要改连接文件 —— 发布脚本换靶，重启会话即新版。
+  配套回归测试 `script/test_release.py`（5 例，不跑发版链任何一步）。两个服务仓的配套改动见各自 CHANGELOG。
+- 文档：`AGENTS.md` 铁律 1「改源码 ≠ 生效」与「构建 + 验证」步骤按稳定指针改写。
 
 ### 已知缺口（本轮新登记，**未修**）
+- `pkg/integrations` 的 `build` / `install` 仍把 `--binary` 原样写进插件与客户端配置：传了时间戳目录照样被钉住，
+  三次发版后被清理 ⇒ `spawn … ENOENT`。本轮靠文档（传 `current` 路径）与 `publish-mcp.py --status` 兜；
+  「自动改写成 `current`」要改本包并先发 kit tag，记为后续。
+- `release.py --dry` 仍会真跑 `--doctor`（真 koko 登录）除非加 `--no-doctor`；预检要求干净树 ⇒ 未提交的改动只能验到预检这一步。
 
 ### 新增
 
