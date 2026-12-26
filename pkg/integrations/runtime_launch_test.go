@@ -4,6 +4,8 @@ package integrations
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +26,14 @@ const rpcAnswer = `{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}`
 // answeringServer 应答 initialize 之后多活一会儿（自检读完就杀）。
 const answeringServer = "#!/bin/sh\necho '" + rpcAnswer + "'\nsleep 5\n"
 
+// generous 是**只验分类、不验超时**的那些用例给的上限（= 生产的默认 15s）。
+//
+// ⚠️ 别把它们收紧成 1~3 秒：起一个进程的耗时有一条长尾（同一台闲置的 Mac 上
+// 300 次 spawn：中位 2.4ms、p99 6.4ms、最大 159ms；连着几百次 fork/kill 的压力
+// 下见过一次 >3s 的停顿）。分类用例该只在**分类错了**的时候红，不该替机器的
+// 打嗝买单。超时行为另有短超时的用例盯着（AliveButSilent / ClosedStdout…）。
+const generous = 15 * time.Second
+
 func quickLaunch(t *testing.T, body string, timeout time.Duration) LaunchResult {
 	t.Helper()
 	return launchCheck(scriptBinary(t, filepath.Join(t.TempDir(), "svc"), body),
@@ -38,7 +48,7 @@ func shortenExitWait(t *testing.T) {
 }
 
 func TestLaunchCheckAnsweredInitialize(t *testing.T) {
-	r := quickLaunch(t, answeringServer, 3*time.Second)
+	r := quickLaunch(t, answeringServer, generous)
 	if !r.OK || !r.Answered || r.Reason != "" {
 		t.Fatalf("%+v; want an answered launch", r)
 	}
@@ -46,7 +56,7 @@ func TestLaunchCheckAnsweredInitialize(t *testing.T) {
 
 func TestLaunchCheckSkipsNoiseBeforeTheAnswer(t *testing.T) {
 	// stdout 上的非 JSON 杂音不是应答，但也不该把后面的真应答挡掉。
-	r := quickLaunch(t, "#!/bin/sh\necho 'WARNING: some banner'\necho '"+rpcAnswer+"'\nsleep 5\n", 3*time.Second)
+	r := quickLaunch(t, "#!/bin/sh\necho 'WARNING: some banner'\necho '"+rpcAnswer+"'\nsleep 5\n", generous)
 	if !r.OK || !r.Answered {
 		t.Fatalf("%+v; noise before the answer must not hide it", r)
 	}
@@ -72,21 +82,60 @@ sleep 30
 
 func TestLaunchCheckRefusedByDesign(t *testing.T) {
 	// 它自己说明了为什么不做 ⇒ 二进制起得来，缺的是配置。
-	r := quickLaunch(t, "#!/bin/sh\necho 'JUMPSERVER_URL is required' >&2\nexit 1\n", 3*time.Second)
+	r := quickLaunch(t, "#!/bin/sh\necho 'JUMPSERVER_URL is required' >&2\nexit 1\n", generous)
 	if !r.OK || r.Answered || !strings.Contains(r.Reason, "按设计拒绝服务") || !strings.Contains(r.Reason, "JUMPSERVER_URL is required") {
 		t.Fatalf("%+v; want OK-by-design with its own words", r)
 	}
 }
 
+func TestLaunchCheckClassifiesByItsWordsWhenItBeatsTheRequest(t *testing.T) {
+	// 它退得比我们发请求还快（真二进制缺配置时十几毫秒就退）⇒ 写 stdin 撞上
+	// broken pipe。写不进去**不是**「起不来」的证据：结论要按它自己的话说。
+	// （CI 的 amd64 runner 上真出过：被报成「起不来：写 stdin 失败」。）
+	failTheWrite(t)
+	cases := []struct {
+		script string
+		ok     bool
+		want   string
+	}{
+		{"#!/bin/sh\necho 'JUMPSERVER_URL is required' >&2\nexit 1\n", true, "按设计拒绝服务"},
+		{"#!/bin/sh\nprintf 'panic: boom\\n' >&2\nexit 2\n", false, "它崩了：panic: boom"},
+		{"#!/bin/sh\nexit 7\n", false, "它退了，但没有输出"},
+	}
+	for _, c := range cases {
+		if r := quickLaunch(t, c.script, generous); r.OK != c.ok || !strings.Contains(r.Reason, c.want) {
+			t.Fatalf("%+v; want OK=%v and %q in the reason", r, c.ok, c.want)
+		}
+	}
+}
+
+func TestLaunchCheckNamesAFailedWriteWhenItStaysAlive(t *testing.T) {
+	// 它还活着、只是不读 stdin：等到超时，原因里附上写入失败这件事。
+	failTheWrite(t)
+	r := quickLaunch(t, "#!/bin/sh\nsleep 30\n", 500*time.Millisecond)
+	if r.OK || !strings.HasPrefix(r.Reason, "不应答 initialize（进程还活着）") ||
+		!strings.Contains(r.Reason, "写 stdin 失败：write |1: broken pipe") {
+		t.Fatalf("%+v; want the alive verdict with the failed write named", r)
+	}
+}
+
+// failTheWrite 让「发请求」确定性地失败（等价于被检进程已经退了、管道断了）。
+func failTheWrite(t *testing.T) {
+	t.Helper()
+	real := writeRequest
+	writeRequest = func(io.Writer, string) (int, error) { return 0, errors.New("write |1: broken pipe") }
+	t.Cleanup(func() { writeRequest = real })
+}
+
 func TestLaunchCheckCrashed(t *testing.T) {
-	r := quickLaunch(t, "#!/bin/sh\nprintf 'panic: boom\\n\\ngoroutine 1 [running]:\\nmain.main()\\n' >&2\nexit 2\n", 3*time.Second)
+	r := quickLaunch(t, "#!/bin/sh\nprintf 'panic: boom\\n\\ngoroutine 1 [running]:\\nmain.main()\\n' >&2\nexit 2\n", generous)
 	if r.OK || !strings.HasPrefix(r.Reason, "它崩了：panic: boom") {
 		t.Fatalf("%+v; want a crash report", r)
 	}
 }
 
 func TestLaunchCheckExitedSilently(t *testing.T) {
-	r := quickLaunch(t, "#!/bin/sh\nexit 7\n", 3*time.Second)
+	r := quickLaunch(t, "#!/bin/sh\nexit 7\n", generous)
 	if r.OK || r.Reason != "它退了，但没有输出" {
 		t.Fatalf("%+v; want the silent-exit verdict", r)
 	}

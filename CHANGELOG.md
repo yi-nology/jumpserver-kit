@@ -30,7 +30,7 @@
 - 迁移结论的 JSON **不带**正主条目的 env（里面是凭据；`runtime publish --json` 的 stdout 是给人抄进日志的）。
 - 连接文件**不存在**不再被说成「不是合法 JSON」；env 里不是字符串的值点名报出（启动自检没带上它们）。
 - `release.py --dry` 跳过 `--doctor`（它要真登录堡垒机；`--dry` 是「只看步骤」）。
-- `script/mutate-runtime.py`：46 条变异；开跑前静态核每条 `-run` 匹配到真实测试；平台豁免要拿证据。
+- `script/mutate-runtime.py`：48 条变异；开跑前静态核每条 `-run` 匹配到真实测试；平台豁免要拿证据。
 
 ### 已知缺口（本轮新登记，**未修**）
 - 启动自检的整组杀够不着 **setsid 另起会话**的孙进程（守护进程化的那种）：收尾仍有界（`WaitDelay`），
@@ -53,6 +53,8 @@
 - 「按设计拒绝服务」收紧为**只有一种**：退出了、并且点名了缺哪个配置变量（`JUMPSERVER_URL is required` /
   `a credential is required: JUMPSERVER_TOKEN …`）。此前任何非 panic 的 stderr 输出都算「起得来」——
   一个因真 bug 启动即退的二进制会被换到 current 上，所有跟随者跟着起不来。
+- 启动自检不再把「写 stdin 失败」当成「起不来」：被检进程可能退得比我们发请求还快（缺配置时
+  十几毫秒就退；CI 的 amd64 机器上真撞上 broken pipe）⇒ 照常等它的 stdout 关上、按它自己的话分类。
 - 启动自检的失败原因取 **`FATAL` 那一行**，不是 stderr 第一行：真二进制在它前面还有第三方库的 WARNING
   （dynamicgo），真原因原本藏在第二行（固件 `pkg/integrations/testdata/startup_refused.stderr`）。
 - 换靶撞上另一个发布者时不再说谎：临时软链的名字独一无二（pid + 随机尾巴）、别人留下的只清**够旧**的

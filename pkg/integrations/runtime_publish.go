@@ -279,6 +279,11 @@ const initializeRequest = `{"jsonrpc":"2.0","id":1,"method":"initialize","params
 // exitWait 是「stdout 已经关了」之后再等进程退出的上限。
 var exitWait = 3 * time.Second
 
+// writeRequest 是往被检进程的 stdin 发请求的那一下；变量只是为了让测试能
+// 确定性地注入「写不进去」（被检进程退得比我们发请求还快时真会撞上 broken
+// pipe —— CI 的 amd64 机器上出过）。靠睡眠去撞那个时机是不稳定的。
+var writeRequest = io.WriteString
+
 // launchCheck 看二进制能不能起来并应答 initialize。
 //
 // ⚠️ 「没答话」有**三种**原因：**起不来**（被系统杀掉）、**起来了但拒绝服务**
@@ -332,9 +337,20 @@ func launchCheck(path string, env []string, timeout time.Duration) LaunchResult 
 		})
 	}
 	read()
-	if _, err := io.WriteString(stdin, initializeRequest+"\n"); err != nil {
-		stop()
-		return LaunchResult{Reason: "起不来：写 stdin 失败：" + err.Error()}
+	// ⚠️ 写不进去 ≠ 起不来：多半是它**已经退了**（缺配置、启动即崩 —— 真二进制
+	// 十几毫秒就退，在快的机器上它退得比我们发请求还快，写入撞上 broken pipe）。
+	// 它的话在 stderr 上 ⇒ 不在这里下结论，照常等它的 stdout 关上再听它怎么说。
+	// 也可能它还活着、只是不读 stdin ⇒ 那就照常等应答直到超时，并把这件事附在原因里。
+	var stdinErr error
+	if _, err := writeRequest(stdin, initializeRequest+"\n"); err != nil {
+		stdinErr = err
+	}
+	alive := func() LaunchResult {
+		why := "不应答 initialize（进程还活着）"
+		if stdinErr != nil {
+			why += "；写 stdin 失败：" + stdinErr.Error()
+		}
+		return LaunchResult{Reason: why}
 	}
 	for {
 		select {
@@ -360,7 +376,7 @@ func launchCheck(path string, env []string, timeout time.Duration) LaunchResult 
 				<-done
 				_ = killGroup(cmd)
 				waited = true
-				return LaunchResult{Reason: "不应答 initialize（进程还活着）"}
+				return alive()
 			}
 			// 它自己退了：它留下的子进程不必再活（整组杀一次收干净）。
 			_ = killGroup(cmd)
@@ -368,7 +384,7 @@ func launchCheck(path string, env []string, timeout time.Duration) LaunchResult 
 			return exited(stderr.String(), exitCodeOf(cmd))
 		case <-ctx.Done():
 			stop()
-			return LaunchResult{Reason: "不应答 initialize（进程还活着）"}
+			return alive()
 		}
 	}
 }

@@ -173,6 +173,13 @@ MUTATIONS = [
     ("launch-reason-is-the-noise-line", "runtime_publish.go",
      "\t\tif strings.HasPrefix(l, \"FATAL\") {\n", "\t\tif false {\n",
      "TestLaunchCheckReasonIsTheFatalLineNotTheNoiseAboveIt", "原因取 FATAL 那一行，不是上面的杂音"),
+    ("launch-write-failure-is-a-failure", "runtime_publish.go",
+     "\t\tstdinErr = err\n",
+     "\t\tstdinErr = err\n\t\tstop()\n\t\treturn LaunchResult{Reason: \"起不来：写 stdin 失败：\" + err.Error()}\n",
+     "TestLaunchCheckClassifiesByItsWordsWhenItBeatsTheRequest", "写不进 stdin 不是「起不来」的证据：它多半已经退了，听它怎么说"),
+    ("launch-hides-the-failed-write", "runtime_publish.go",
+     "\t\tif stdinErr != nil {\n\t\t\twhy += ", "\t\tif false {\n\t\t\twhy += ",
+     "TestLaunchCheckNamesAFailedWriteWhenItStaysAlive", "活着但写不进去 ⇒ 超时的原因里附上这件事"),
     # ---- 连接文件迁移 ----
     ("repoint-argv-not-migrated", "repoint.go",
      "func cmdOf(v any) string { return commandString(v) }\n",
