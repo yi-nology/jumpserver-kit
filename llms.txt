@@ -5,9 +5,9 @@
 ## 机器事实
 
 - module: `github.com/yi-nology/jumpserver-kit`
-- version: `v0.23.2`
+- version: `v0.24.0`
 - Go: 1.27.x
-- 消费方: `jumpserver-mgmt` v0.24.3、`jumpserver-exec` v0.27.3（都 require kit v0.23.2）
+- 消费方: `jumpserver-mgmt` v0.25.0、`jumpserver-exec` v0.28.0（都 require kit v0.24.0）
 
 ## 主要包
 
