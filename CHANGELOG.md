@@ -6,6 +6,15 @@
 ## [Unreleased]
 
 ### 变更
+
+### 已知缺口（本轮新登记，**未修**）
+
+### 新增
+
+### 修复
+
+## [0.24.0] - 2026-12-26
+### 变更
 - **发布逻辑 Go 化**：两个服务仓的 `script/publish-mcp.py`（及其测试）移除。发布到运行时目录、启动自检、
   稳定指针 `current` 换靶、清理没人指向的旧副本、连接文件迁移 —— **实现只有一份**，在本仓的
   `pkg/integrations`（`runtime.go` / `runtime_publish.go` / `readers.go` / `repoint.go`）；两个服务各出一个
@@ -64,7 +73,6 @@
 - `runtime status --json` 在运行时根还不存在时 `stamps` 是 `[]` 而不是 `null`；`prune_failed` 没有时是 `{}`。
 - 结果的 JSON 键集有金样测试钉着（`TestTheJSONContractNamesEveryKeyExactly`）：`release.py` 按键名读它，
   跨语言的契约编译器不管。
-
 ## [0.23.3] - 2026-12-26
 ### 变更
 - `script/release.py`：发服务时不再每次改写 `~/.minimax/mcp.json` 的 `command`，而是把
