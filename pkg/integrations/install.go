@@ -182,6 +182,10 @@ func Install(opts InstallOptions) error {
 		if st, err := os.Stat(binary); err != nil || st.IsDir() {
 			return fmt.Errorf("找不到二进制：%s（先跑 ./script/build.sh，或改 --binary）", binary)
 		}
+		// 时间戳目录是钉版；要跟随发版得传稳定指针 —— 说出来，但不替人改。
+		if hint := PinnedHint(binary); hint != "" {
+			fmt.Fprintln(o.Stdout, hint)
+		}
 	}
 
 	for _, name := range o.Clients {
@@ -412,7 +416,8 @@ func (o *InstallOptions) mimoRegisterExtension(skillDirs, engineNames []string) 
 	if !o.Write {
 		return nil
 	}
-	return writeAtomicWithBackup(o.MimoExtensions, doc, o.Stdout)
+	_, err = writeAtomicWithBackup(o.MimoExtensions, doc, o.Stdout)
+	return err
 }
 
 func (o *InstallOptions) buildEntry(client string, binary string) (map[string]any, error) {
@@ -498,6 +503,11 @@ var (
 	jsoncLineComment  = regexp.MustCompile(`(?m)^[[:space:]]*//.*$`)
 	jsoncBlockComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
 )
+
+// ⚠️ 登记在案的边界：这两条正则不认字符串 —— 值里带 `/* … */` 的会被当成注释
+// 剥掉。它只在**读**（展示、取 env）时用；带注释的文件本来就拒绝写回
+// （hadComments），所以不会把文件改坏。凭据值里出现这两个形状的情形没有见过；
+// 真遇上了，先把连接文件里的注释去掉。
 
 func loadJSONDoc(path string) (map[string]any, bool, error) {
 	raw, err := os.ReadFile(path)
@@ -605,38 +615,40 @@ func (o *InstallOptions) apply(path string, container []string, name string, ent
 		return fmt.Errorf("%s 含注释；写回会丢注释 —— 请把上面这段手工合并进 %s.%s，或先去掉注释再 --write", abs, strings.Join(container, "."), name)
 	}
 	servers[name] = merged
-	return writeAtomicWithBackup(abs, doc, o.Stdout)
+	_, err = writeAtomicWithBackup(abs, doc, o.Stdout)
+	return err
 }
 
-func writeAtomicWithBackup(path string, doc map[string]any, out io.Writer) error {
+func writeAtomicWithBackup(path string, doc map[string]any, out io.Writer) (string, error) {
+	backup := ""
 	if _, err := os.Stat(path); err == nil {
-		backup := backupPath(path)
+		backup = backupPath(path)
 		if err := copyFile(path, backup, 0o600); err != nil {
-			return err
+			return "", err
 		}
 		if err := os.Chmod(backup, 0o600); err != nil {
-			return fmt.Errorf("chmod backup: %w", err)
+			return "", fmt.Errorf("chmod backup: %w", err)
 		}
 		fmt.Fprintf(out, "备份：%s\n", backup)
 	}
 	data, err := marshalIndent(doc)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create config dir: %w", err)
+		return "", fmt.Errorf("create config dir: %w", err)
 	}
 	tmp := filepath.Join(filepath.Dir(path), filepath.Base(path)+".tmp")
 	if err := os.WriteFile(tmp, append([]byte(data), '\n'), 0o600); err != nil {
-		return fmt.Errorf("write temp config: %w", err)
+		return "", fmt.Errorf("write temp config: %w", err)
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
-		return fmt.Errorf("chmod temp config: %w", err)
+		return "", fmt.Errorf("chmod temp config: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("replace config: %w", err)
+		return "", fmt.Errorf("replace config: %w", err)
 	}
-	return nil
+	return backup, nil
 }
 
 func backupPath(path string) string {

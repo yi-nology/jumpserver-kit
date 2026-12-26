@@ -161,7 +161,8 @@ def mut(name, repo, files, expect="red"):
 
 
 # M1 「发布脚本里写死了令牌」：这正是本仓历史上真实发生过的事 —— 令牌被
-# 写进 script/publish-mcp.py，然后一个 push 就把它公开了。
+# 写进当时的发布脚本（script/publish-mcp.py；发布逻辑现已并入二进制的
+# `runtime publish` 子命令，那份脚本不在了），然后一个 push 就把它公开了。
 mut("发布脚本里写死了令牌", MGMT, {
     "script/leaked.py":
         "# a credential typed into a file\n"

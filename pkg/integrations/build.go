@@ -49,6 +49,10 @@ func Build(opts BuildOptions) error {
 	if st, err := os.Stat(binary); err != nil || st.IsDir() {
 		return fmt.Errorf("找不到二进制：%s（先跑 ./script/build.sh）", binary)
 	}
+	// 插件清单里烘的是这个路径：时间戳目录 = 钉版。说出来，但不替人改。
+	if hint := PinnedHint(binary); hint != "" {
+		fmt.Fprintln(opts.Stdout, hint)
+	}
 	rawOut := opts.Out
 	if rawOut == "" {
 		rawOut = filepath.Join(opts.Root, "integrations", "dist")

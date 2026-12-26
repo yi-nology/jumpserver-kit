@@ -1,9 +1,12 @@
-// Package integrations implements the client integration installer and
-// plugin/skill pack builders shared by the management and execution planes.
+// Package integrations implements the client integration installer, the
+// plugin/skill pack builders, and the runtime publish (timestamped copies plus
+// the stable `current` pointer) shared by the management and execution planes.
 //
-// It is pure standard library: an operator (or an AI agent) can install this
-// service into ZCode / MiniMax / CodeBuddy / Qoder / MiMo or build the plugin
-// bundles from the released binary alone, with no Python runtime required.
+// It needs nothing but the standard library and oekit's panic-safe goroutine
+// helper: an operator (or an AI agent) can install this service into ZCode /
+// MiniMax / CodeBuddy / Qoder / MiMo, build the plugin bundles, or publish the
+// binary to its runtime directory from the released binary alone, with no
+// Python runtime required.
 package integrations
 
 import (

@@ -31,20 +31,27 @@ GOWORK=off」会被 go.work 静默跳过、「publish 完不改 mcp.json」会�
     7.  tag —— 顺序是刻意的：**先 tag 再 build**（版本守卫拿
         git describe --exact-match 比对，build 时 HEAD 上必须有 tag）
     8.  build.sh（编译 + 全量测试含 -race；绿之前什么都不往外推）
-    9.  **push 前自检**：--doctor（真 koko 登录；--no-doctor 可跳）+
+    9.  **push 前自检**：--doctor（真 koko 登录；--no-doctor 可跳；--dry 跳过 ——
+        它要真登录堡垒机，而 --dry 是「只看步骤」）+
         本地 bin 冒烟（tools/list + dry_run 探针）——这两步失败时 tag
         还只在本地，撤掉重发即可；推上远端才发现冒烟红就收不回了
         （0.12.0 首发的实录）
     10. push main + tag（网络抖动是这条链的日常：3 次退避重试，
         只对传输类失败重试，远端拒绝直接停）
-    11. publish-mcp.py（新时间戳目录，不覆盖旧二进制；成功后把
-        <运行时根>/current 软链换靶到新目录）
-    12. ~/.minimax/mcp.json：把跟随本服务的条目（正主、已指着 current 的、与正主
-        指着同一目录的 —— 如 jms-exec-1060）指到新版本；能迁就迁到 current ⇒
-        以后每次发版都不再改这个文件。指着别的时间戳目录的条目是钉版，不动。
-        ⚠️ current 没真的指到新目录时不迁（条目指时间戳路径），绝不指死路径
-    13. JSON-RPC 冒烟（经 current 复验）：tools/list 数工具 + exec 多验
-        一次 dry_run（环境变量从 mcp.json 该 server 的 env 块继承——
+    11. runtime publish（二进制自己的子命令，`--json` 交回结论）：拷进新时间戳
+        目录（不覆盖旧二进制）、启动自检、把 <运行时根>/current 软链换靶到新目录、
+        清理没人指向的旧副本
+    12. ~/.minimax/mcp.json：同一个子命令顺手把跟随本服务的条目（正主、已指着
+        current 的、与正主指着同一目录的 —— 如 jms-exec-1060）指到新版本；能迁
+        就迁到 current ⇒ 以后每次发版都不再改这个文件。指着别的时间戳目录的条目
+        是钉版，不动。⚠️ current 没真的指到新目录时不迁（条目指时间戳路径），
+        绝不指死路径 —— 这条核实在 Go 里，脚本只读它的结论。
+        （发布与迁移的**逻辑只有一份**，在二进制里；这个脚本是编排，不是实现。）
+        ⚠️ 子命令的非零退出分两种：`ok=true` + `repoint_error` = 新版已发布、
+        只是连接文件没迁成 ⇒ 链**继续走**，末尾点名要手工改什么；其余（ok=false、
+        用法错误、发布本身失败）才停 —— 那时 current 还指着上一版，谁都没被指坏。
+    13. JSON-RPC 冒烟（经连接文件真正启动的那条路径）：tools/list 数工具 +
+        exec 多验一次 dry_run（环境变量从 mcp.json 该 server 的 env 块继承——
         脚本不碰凭据，只复用配置里已有的）
 
 ⚠️ 冒烟通过 ≠ 生效：MCP 工具目录是客户端启动时缓存的，**要重启会话**。
@@ -308,96 +315,72 @@ def push(repo, version):
     raise SystemExit(f"❌ push 三次未过（或被远端拒绝），链在此停住：\n{last[-1500:]}")
 
 
-def publish(repo):
-    step("publish-mcp.py（新时间戳目录，不覆盖旧二进制）")
-    out = run(["python3", "script/publish-mcp.py"], cwd=repo)
-    if DRY:
-        return "<dry-run 占位>"
-    m = re.search(r"(/\S*jumpserver-\S*-runtime/\d{8}-\d{6}/\S+)", out)
-    if not m:
-        raise SystemExit("❌ publish 输出里找不到运行时路径，拿不到新目录，停住。")
-    return m.group(1)
-
-
-def stable_path(binary_path):
-    """时间戳路径 → 同一运行时根下的稳定指针（…/current/<bin>）。"""
-    head, bin_name = os.path.split(binary_path)
-    return os.path.join(os.path.dirname(head), "current", bin_name)
-
-
-def repoint_mcp_config(server_name, binary_path):
-    """把 mcp.json 里**跟随本服务**的条目指到这次的版本（能迁移就迁到稳定指针 current）。
-
-    跟随者 = 名叫 server_name 的那条、已经指着 current 的条目、以及**与它指着同一个
-    时间戳目录**的条目（jms-exec-1060 这类：同一个二进制、同一版）。指向别的目录的
-    条目是人家**钉版**（对照 / 灰度），不动；根目录之外（PATH 上、自己复制出去的
-    某一版）的也不碰。
-    ⚠️ 只在 current **真的**指到这次发布的目录时才迁移：publish 建不了软链时它不换靶
-    （且不算发布失败）⇒ 那就把条目指到时间戳路径（回到从前的做法），绝不让人去指一个
-    不存在的 current。
-    ⚠️ 迁移之后**每次发版不再改这个文件**：publish-mcp.py 换靶，重启会话即新版。
-    """
-    step(f"{MCP_JSON}：跟随本服务的条目迁移到 current")
-    cfg = json.load(open(MCP_JSON, encoding="utf-8"))
-
-    def find(o):
-        if isinstance(o, dict):
-            if server_name in o and isinstance(o[server_name], dict) \
-                    and "command" in o[server_name]:
-                return o[server_name]
-            for v in o.values():
-                r = find(v)
-                if r:
-                    return r
-        if isinstance(o, list):
-            for v in o:
-                r = find(v)
-                if r:
-                    return r
+def _parse_publish_json(stdout):
+    """stdout 整体是**一个** JSON 对象才算；不是就返回 None（原因由调用方按状态说）。"""
+    if not (stdout or "").strip():
         return None
+    try:
+        res = json.loads(stdout)
+    except ValueError:
+        return None
+    return res if isinstance(res, dict) else None
 
-    entry = find(cfg)
-    if entry is None:
-        raise SystemExit(f"❌ {MCP_JSON} 里找不到 server {server_name!r}，停住（手工接线，别猜）。")
+
+def publish(repo, which):
+    """发布走二进制自己的 `runtime publish --json`：拷进新时间戳目录、启动自检、
+    current 换靶、清理没人指向的旧副本、把 mcp.json 的跟随条目迁过去。
+
+    发布与迁移的**逻辑只有一份**（在 Go 里）；这里只读它的结论。
+    人的进度行在 --json 模式下走 stderr ⇒ 原样转出来，stdout 只有那一个 JSON。
+
+    ⚠️ 退出码非零有**两种截然不同**的状态，别说混：
+      · `ok=true` 且带 `repoint_error`：新版已发布、current 已换靶，只是连接文件
+        没迁成 —— 链**继续走**（冒烟走连接文件该指的那条路径），末尾点名要手工改什么；
+      · 其余（`ok=false`、用法错误、发布本身失败）：新二进制没被指过去，链**停住**，
+        此刻 current 还指着上一版 ⇒ 指着 current 的条目不受影响。
+    """
+    step("runtime publish（新时间戳目录，current 换靶，连接文件跟随条目迁移）")
+    binary = os.path.join(repo, "bin", BIN_NAME[which])
+    cmd = [binary, "runtime", "publish", "--json",
+           "--repoint", MCP_JSON, "--server", MCP_SERVER_NAME[which]]
     if DRY:
-        # 占位路径推不出运行时根（会变成 "/"，把谁的条目都列成「迁移」）⇒ 干跑只说明意图。
-        print(f"  (--dry) 把 {server_name} 与同目录的跟随条目指到新版本；钉着别的时间戳目录的条目不动")
-        return entry
-    root = os.path.dirname(os.path.dirname(binary_path)) + os.sep
-    stable = stable_path(binary_path)
-    pointed = os.path.realpath(stable) == os.path.realpath(binary_path)
-    target = stable if pointed else binary_path
-    if not pointed:
-        print("  ⚠️ current 没有指到这次的目录（见上一步 publish 的输出）⇒ 条目指向时间戳路径")
-    was = entry["command"]            # 正主迁移前指着的目录：与它相同的都是跟随者
-    changed, pinned = [], []
-
-    def migrate(o, key=""):
-        if isinstance(o, dict):
-            cmd = o.get("command")
-            under_root = isinstance(cmd, str) and cmd.startswith(root)
-            follower = key == server_name or cmd == stable or (under_root and cmd == was)
-            if isinstance(cmd, str) and cmd != target and follower:
-                print(f"  {key}: {cmd}\n  → {target}")
-                changed.append(key)
-                o["command"] = target
-            elif under_root and cmd != target:
-                pinned.append(f"{key}: {cmd}")       # 指着别的目录 ⇒ 钉版，不动
-            for k, v in o.items():
-                migrate(v, k)
-        elif isinstance(o, list):
-            for v in o:
-                migrate(v, key)
-
-    migrate(cfg)
-    if changed:
-        json.dump(cfg, open(MCP_JSON, "w", encoding="utf-8"),
-                  ensure_ascii=False, indent=2)
-    else:
-        print(f"  都已经指着 {target}（不用改）")
-    for line in pinned:
-        print(f"  钉版不动：{line}")
-    return entry
+        print(f"  $ {' '.join(cmd)}  （--dry 不发布、不改配置）")
+        return {"ok": True, "binary": "<dry-run 占位>",
+                "connection_path": "<dry-run 占位>"}
+    import subprocess as sp
+    p = sp.run(cmd, cwd=repo, capture_output=True, text=True)
+    sys.stdout.write(p.stderr or "")
+    res = _parse_publish_json(p.stdout)
+    if p.returncode != 0:
+        if res is not None and res.get("ok") and res.get("repoint_error"):
+            via = res.get("connection_path") or "(见 runtime status)"
+            print(f"\n  ⚠️ 新版已发布（current 已换靶），但连接文件没迁：{res['repoint_error']}")
+            print(f"     ⇒ 已经指着 {via} 的条目重启会话即新版；")
+            print("       其余跟随条目请手工把 command 改成它（`runtime status` 列出谁指着哪）。链继续走。")
+            return res
+        lines = ["❌ runtime publish 退出码 %d，链在此停住。" % p.returncode,
+                 "   状态：tag 已推；连接文件**没有**指向新二进制（它没起来，或发布本身失败）；",
+                 "        current 没换靶 ⇒ 指着 current 的条目重启会话仍是**上一版**，不受影响。"]
+        if p.returncode == 2:
+            lines.append("        退出码 2 是用法错误：旗标名对不上，多半是这份脚本与二进制的版本不一致。")
+        lines += ["   续走：看下面的失败原因，修好以后 ./script/build.sh，再**单跑**发布这一步",
+                  f"        {binary} runtime publish --json --repoint {MCP_JSON} --server {MCP_SERVER_NAME[which]}",
+                  "        （tag 已在远端：不要重跑整条链、不要再打 tag），然后重启会话。",
+                  (p.stderr or "")[-1500:]]
+        raise SystemExit("\n".join(lines))
+    # 结论缺任何一项都不往下走：后面两步（冒烟、汇报）全靠它们。
+    if res is None:
+        raise SystemExit("❌ runtime publish 的 --json 输出不是 JSON，停住：\n"
+                         + ("（stdout 为空）" if not (p.stdout or "").strip()
+                            else (p.stdout or "")[-500:]))
+    if not res.get("ok"):
+        raise SystemExit("❌ 子命令说新二进制没起来（ok=false），停住 —— 别把连接文件指向它：\n"
+                         + json.dumps(res, ensure_ascii=False))
+    for key in ("binary", "connection_path"):
+        if not res.get(key):
+            raise SystemExit(f"❌ 发布结论缺 {key}，停住：\n"
+                             f"{json.dumps(res, ensure_ascii=False)}")
+    return res
 
 
 BIN_NAME = {"exec": "jumpserver-exec", "mgmt": "jumpserver-mgmt"}
@@ -405,7 +388,8 @@ BIN_NAME = {"exec": "jumpserver-exec", "mgmt": "jumpserver-mgmt"}
 
 def mcp_entry(server_name):
     """mcp.json 里该 server 的配置块（command/env 都在里面）。"""
-    cfg = json.load(open(MCP_JSON, encoding="utf-8"))
+    with open(MCP_JSON, encoding="utf-8") as f:
+        cfg = json.load(f)
 
     def find(o):
         if isinstance(o, dict):
@@ -514,12 +498,15 @@ def pre_push_checks(repo, which):
     print(f"  注入 env 键：{', '.join(env_keys) if env_keys else '（无）'}")
     if missing:
         print(f"  ⚠️ mcp.json 缺这些键：{', '.join(missing)}（doctor 会因此报 FAIL/WARN）")
-    if "--no-doctor" not in sys.argv:
+    if DRY:
+        # doctor 要**真登录堡垒机**：--dry 是「只看步骤」，不是「顺带自检」。
+        print("  - --dry：跳过 doctor（它要真登录堡垒机）")
+    elif "--no-doctor" not in sys.argv:
         step("--doctor：接线 + 堡垒机自检（真 koko 登录；--no-doctor 可跳）")
         import subprocess as sp
         p = sp.run([binary, "--doctor"], cwd=repo,
                    env={**os.environ, **plain_env})
-        if p.returncode != 0 and not DRY:
+        if p.returncode != 0:
             raise SystemExit(f"❌ --doctor 退出码 {p.returncode}，链停住（tag 还在本地，可撤）。")
     else:
         print("  - --no-doctor：跳过 doctor")
@@ -615,27 +602,39 @@ def main():
     free_the_port(entry.get("env", {}))
     pre_push_checks(repo, which)
     push(repo, version)
-    binary = publish(repo)
-    entry = repoint_mcp_config(MCP_SERVER_NAME[which], binary)
+    res = publish(repo, which)
+    entry = mcp_entry(MCP_SERVER_NAME[which])
     free_the_port(entry.get("env", {}))
     runtime_entry = dict(entry)
     runtime_entry["env"] = {k: v for k, v in entry.get("env", {}).items()
                             if k not in ("JMS_HTTP_ADDR", "JMS_HTTP_TOKEN")}
     # 冒烟走连接文件**真正启动**的那条路径：迁移之后是稳定指针；publish 没能换靶
-    # （建不了软链）时条目指着时间戳路径，就验它 —— 判据与 repoint_mcp_config 同一条。
-    via = stable_path(binary)
-    if os.path.realpath(via) != os.path.realpath(binary):
-        via = binary
+    # （建不了软链）时是时间戳路径 —— 哪一条由 runtime publish 说了算（判据与
+    # 迁移同一条，在它里面核实）。
+    via = res["connection_path"]
+    binary = res["binary"]
     runtime_entry["command"] = via
     smoke(MCP_SERVER_NAME[which], runtime_entry, which,
           label="运行时目录复验" + ("（经 current）" if via != binary else ""))
 
     want = TOOL_COUNT[which]
+    repoint = res.get("repoint") or {}
     print(f"\n✅ {which} v{version} 全链走完：tag 已推、二进制 {binary}")
     print(f"   连接文件启动的是 {via}")
+    if repoint.get("changed"):
+        print(f"   mcp.json 迁移了 {len(repoint['changed'])} 条：{', '.join(repoint['changed'])}")
+    for line in repoint.get("pinned", []):
+        print(f"   钉版不动：{line}")
+    if res.get("prune_failed"):
+        for stamp, why in sorted(res["prune_failed"].items()):
+            print(f"   ⚠️ 旧副本 {stamp} 没删掉：{why}（下一次发布会再试）")
+    if (res.get("provenance") or {}).get("modified"):
+        print("   ⚠️ 二进制来自脏工作树（vcs.modified=true）：它不是任何一个 commit 的可追溯产物")
     print(f"   工具数应为 {want}（冒烟输出对不上就回查 policy 守卫）")
+    if res.get("repoint_error"):
+        print(f"\n⚠️ 连接文件**没有迁**：{res['repoint_error']}")
+        print(f"   新版已经在 {via} 上；请手工把跟随条目的 command 改成它（`{BIN_NAME[which]} runtime status` 列出谁指着哪）。")
     print("⚠️ 需要重启会话才生效：MCP 工具目录是客户端启动时缓存的。")
-
 
 if __name__ == "__main__":
     main()

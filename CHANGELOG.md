@@ -6,12 +6,62 @@
 ## [Unreleased]
 
 ### 变更
+- **发布逻辑 Go 化**：两个服务仓的 `script/publish-mcp.py`（及其测试）移除。发布到运行时目录、启动自检、
+  稳定指针 `current` 换靶、清理没人指向的旧副本、连接文件迁移 —— **实现只有一份**，在本仓的
+  `pkg/integrations`（`runtime.go` / `runtime_publish.go` / `readers.go` / `repoint.go`）；两个服务各出一个
+  薄壳子命令 `<二进制> runtime publish|status|point`（无需 Python）。发版链 `script/release.py` 改成薄壳：
+  调 `runtime publish --json --repoint ~/.minimax/mcp.json`，只读它的结论（迁移逻辑随之搬进二进制）。
+  ⚠️ **先发本仓的 tag，再更新两个服务的 require**（新 API：`integrations.Publish / Status / Point /
+  Repoint / EntryEnv`）。
+- `pkg/integrations` 的 `install` / `build`：`--binary` 指向**时间戳目录**时提示「这是钉版、稳定指针在哪」，
+  但**不改写**传入的路径 —— 钉一版是正当需求，显式输入要算数（0.23.3 登记的缺口在此处置：选提示，不选自动改写）。
+- 启动自检的应答判据收紧：stdout 上出现一行 **id 对得上的 JSON-RPC 应答**才算起得来（原先任何非空行都算）。
+- 出处读取（`vcs.revision` / `vcs.modified`）直接读二进制的构建信息（`debug/buildinfo`），不再依赖 PATH 上有 `go`。
+- 连接文件清单补上 codebuddy 的**项目级**落点（`<cwd>/.mcp.json`）；`script/test_release.py` 重写为薄壳的
+  11 例（子命令说没起来必须停、结论缺字段必须停、`--dry` 什么都不跑、**只有迁移没成时链继续走**），并接进 CI。
+- **发布成功但连接文件没迁成**是另一种状态，不再说成「发布失败」：子命令先把结论写成 JSON
+  （`ok=true` + `repoint_error` 说原因）再退 1；`release.py` 按状态分流 —— 这种继续走并在末尾点名要手工改什么，
+  其余的非零退出才停（并写清楚：tag 已推、current 仍指上一版、续走要**单跑**发布这一步、不要重打 tag）。
+- `runtime point --json` 也交回机读结论（`stamp` / `current` / `current_link`）；旗标写错是**用法错误**
+  （退出码 2，不再把 flag 包的话打第二遍）；`--` 之后全是位置参数；`--keep < 1` 与 `--launch-timeout <= 0`
+  报用法错误（底座把 `<=0` 当「没给」，传 0 的人原本会静默拿到默认值）。
+- 迁移认 **argv 数组形态**（MiMo 等：可执行文件在第 0 个，只换它、其余参数留着）与 **`~` 开头**的 command ——
+  与扫描、清理同一个判据（此前这种条目既不改写也不列进钉版，还被报成「都已经指着」）。
+- 迁移结论的 JSON **不带**正主条目的 env（里面是凭据；`runtime publish --json` 的 stdout 是给人抄进日志的）。
+- 连接文件**不存在**不再被说成「不是合法 JSON」；env 里不是字符串的值点名报出（启动自检没带上它们）。
+- `release.py --dry` 跳过 `--doctor`（它要真登录堡垒机；`--dry` 是「只看步骤」）。
+- `script/mutate-runtime.py`：46 条变异；开跑前静态核每条 `-run` 匹配到真实测试；平台豁免要拿证据。
 
 ### 已知缺口（本轮新登记，**未修**）
+- 启动自检的整组杀够不着 **setsid 另起会话**的孙进程（守护进程化的那种）：收尾仍有界（`WaitDelay`），
+  那个孤儿活到它自己退出。两个服务都不这么做。
+- `loadJSONDoc` 的 jsonc 注释剥离**不认字符串**（值里带 `/* … */` 的会被剥掉）：只在**读**时用
+  （展示、取 env），带注释的文件本来就拒绝写回，所以不会把文件改坏。
+- 文本 reader（jsonc）的扫描只认**字面**的 `<运行时根>/<时间戳>/` 路径片段（分隔符 `/` 与 `\` 都认）：
+  相对路径、经软链别名进来的看不见（JSON 的 reader 走 `resolvedRef`，能认别名）。
+- 「等一个空闲时间戳目录名要**有界**」没有变异盯着（拿掉上界是死循环），由测试断言本身守。
 
 ### 新增
+- `integrations.Publish`（发布结论可机读：`ok` / `binary` / `connection_path` / `launch` / `provenance` /
+  `pruned` / `repoint`）、`integrations.Status`、`integrations.Point`、`integrations.Repoint`
+  （**自己核实** current 与新二进制是同一个文件，不信调用方）、`integrations.EntryEnv`。
 
 ### 修复
+- 启动自检的收尾不再可能被拖住，也不再留孤儿：被检进程自成进程组、整组杀，`Wait` 另有兜底上限；
+  整组杀撞上被检进程正在 fork 时漏网的那个子进程，等 `Wait` 回来再补一刀。
+  ⚠️ 不能拿 `exec.ErrWaitDelay` 当「有漏网」的信号：进程是被我们杀掉时 `Wait` 报的是退出错误。
+- 「按设计拒绝服务」收紧为**只有一种**：退出了、并且点名了缺哪个配置变量（`JUMPSERVER_URL is required` /
+  `a credential is required: JUMPSERVER_TOKEN …`）。此前任何非 panic 的 stderr 输出都算「起得来」——
+  一个因真 bug 启动即退的二进制会被换到 current 上，所有跟随者跟着起不来。
+- 启动自检的失败原因取 **`FATAL` 那一行**，不是 stderr 第一行：真二进制在它前面还有第三方库的 WARNING
+  （dynamicgo），真原因原本藏在第二行（固件 `pkg/integrations/testdata/startup_refused.stderr`）。
+- 换靶撞上另一个发布者时不再说谎：临时软链的名字独一无二（pid + 随机尾巴）、别人留下的只清**够旧**的
+  （刚建的是对方正在用的）、rename 之后**读回核对** current 真的指到这一份。
+- 清理删不掉的目录不再报成「已删」：`pruned` 里只有真删掉了的，删不掉的带原因另报（`prune_failed`）。
+- 建时间戳目录以 `Mkdir` 为准（原子）：名字刚被另一个发布者抢走就等下一个名字，不报错；等待**有界**。
+- `runtime status --json` 在运行时根还不存在时 `stamps` 是 `[]` 而不是 `null`；`prune_failed` 没有时是 `{}`。
+- 结果的 JSON 键集有金样测试钉着（`TestTheJSONContractNamesEveryKeyExactly`）：`release.py` 按键名读它，
+  跨语言的契约编译器不管。
 
 ## [0.23.3] - 2026-12-26
 ### 变更
