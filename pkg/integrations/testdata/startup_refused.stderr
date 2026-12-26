@@ -1,0 +1,2 @@
+WARNING: dynamicgo only support amd64 && go1.17~go1.24, your environment may cause performance degradation
+FATAL  JUMPSERVER_URL is required: the root of your JumpServer deployment, e.g. https://jumpserver.example.com (no trailing /api/v1)

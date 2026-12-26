@@ -131,6 +131,7 @@ kit/                          # 本仓：库，没有 cmd/
 │   ├── faces/                # serve 生命周期（子命令变数据）
 │   ├── contractscan/         # 契约守卫的机械
 │   ├── arch/                 # 架构守卫的机械
+│   ├── integrations/        # 接入 AI 客户端（install / build / octop）+ 运行时发布与稳定指针 current（两个面共用）
 │   └── testsupport/          # 测试底座
 ├── model/jms/                # 共用词汇的生成物
 ├── idl/jms/                  # 共用词汇的 thrift 定义
@@ -141,7 +142,7 @@ kit/                          # 本仓：库，没有 cmd/
 两个服务仓各自是：
 
 ```
-cmd/<binary>/        # 入口（package main）：serve / doctor / tools / version
+cmd/<binary>/        # 入口（package main）：serve / doctor / tools / integrations / runtime / version
 biz/<服务>/          # 那个服务的实现（handler / model / policy / router / service）
 conf/<服务>/         # 配置（环境变量 → 结构体）
 idl/                 # 契约的 thrift 定义。单词汇仓摊平在这里（入口 <包名>.thrift
@@ -241,21 +242,24 @@ import 注册表，反过来 import 就是环。
 
 ## 2. 铁律（违反了会白干一轮）
 
-1. **改源码 ≠ 生效。** 必须走完：`./script/build.sh` → `script/publish-mcp.py` →
+1. **改源码 ≠ 生效。** 必须走完：`./script/build.sh` → `<二进制> runtime publish` →
    **重启会话**。只改代码就汇报「已完成」是错的。
    ⚠️ **连接文件要指向稳定指针** `~/.local/<服务>-runtime/current/<bin>` ——
-   `publish-mcp.py` 每次发布成功后把 `current` 换靶到新目录，指着它的连接文件
+   `runtime publish` 每次发布成功后把 `current` 换靶到新目录，指着它的连接文件
    （MCP 配置、插件缓存）发版后**不用改**。还指着**时间戳目录**的连接文件是钉死的
    那一版，不会自己变 ⇒「真调」调的是**旧二进制**，而你会以为是新代码坏了。
-   `python3 script/publish-mcp.py --status` 列出每份连接文件钉的是哪一版、指向的
+   `<二进制> runtime status` 列出每份连接文件钉的是哪一版、指向的
    二进制还在不在（有 MISSING ⇒ 退出码 1）；真调前先跑它。
    （⚠️ 本仓是**库**，没有二进制 ⇒ 这条落在两个服务仓上；改本仓时它是
-   「先发 tag、再更新两个服务的 require」。`script/release.py` 发服务时会把
-   `~/.minimax/mcp.json` 里跟随本服务的条目迁移到 `current`（只迁正主与同目录的
-   跟随者，钉版不动；`current` 没真的指到新目录就不迁），之后不再改它。）
+   「先发 tag、再更新两个服务的 require」。发布、清理、稳定指针、连接文件迁移的
+   **实现只有一份，在本仓的 `pkg/integrations`**；两个服务各出一个薄壳子命令
+   `runtime publish|status|point`（无需 Python）。`script/release.py` 发服务时调
+   `runtime publish --repoint ~/.minimax/mcp.json`，把跟随本服务的条目迁移到
+   `current`（只迁正主与同目录的跟随者，钉版不动；`current` 没真的指到新目录就
+   不迁——这条核实在实现里），之后不再改它。）
 
 2. **不要原地覆盖二进制。** 沙箱按路径执行策略，覆盖已存在路径的二进制会被 SIGKILL
-   （exit 137、无 stderr）。发布必须进新的时间戳目录 —— `publish-mcp.py` 已经这么做了，
+   （exit 137、无 stderr）。发布必须进新的时间戳目录 —— `runtime publish` 已经这么做了，
    别自己写 `cp` 覆盖。
 
 3. **构建报 `replacement directory ... does not exist`** ⇒ Go module cache 被清空了。
@@ -442,8 +446,8 @@ import 注册表，反过来 import 就是环。
    ```bash
    cd <服务仓>
    ./script/build.sh
-   python3 script/publish-mcp.py           # 发布 + 把 current 换靶到新目录
-   python3 script/publish-mcp.py --status  # 连接文件指着 current、没有 MISSING
+   ./bin/<二进制> runtime publish   # 发布 + 把 current 换靶到新目录（子命令，无需 Python）
+   ./bin/<二进制> runtime status    # 连接文件指着 current、没有 MISSING
    ```
 
 7. **真调一次。** 重启会话后用新工具跑一次真实查询，确认不是「编译过但运行挂」。
@@ -491,6 +495,8 @@ import 注册表，反过来 import 就是环。
 | 凭据词表 | `pkg/redact/` —— **只加这一份**，两个服务共用 |
 | 命令风险分类 | `pkg/risk/` |
 | 失败分类 | `pkg/errs/` |
+| 发布到运行时目录、稳定指针 `current`、连接文件扫描与迁移 | `pkg/integrations/`（`runtime*.go` / `readers.go` / `repoint.go`）—— 服务仓的 `cmd/runtime` 只是旗标与退出码，别在服务仓里再写一份 |
+| 接入 AI 客户端（install / build / octop）与连接文件落点表 | `pkg/integrations/` |
 | 两个面都要说的词 | `idl/jms/` → `model/jms/`（生成物入库） |
 | 守卫的判据 | `pkg/arch/` + `pkg/contractscan/` 的**守卫体**（各仓的 `internal/arch/` 只放判据） |
 
@@ -919,6 +925,25 @@ JumpServer 堡垒机 **admin 用户的 PrivateToken**（40 位十六进制，在
   （`go test -overlay=f.json ...`）：写成 `go -overlay f.json test ...` 会被 go 工具
   回「flag provided but not defined」—— **退出码非零，但与「变异被抓」完全无法区分**
   ⇒ 每条变异都会判成「canary 没炸」。这坑本轮真踩过一次（6/6 全误判）。
+- `script/mutate-runtime.py` —— **发布逻辑**（`pkg/integrations` 的 runtime / readers / repoint）的自证
+  （四十多条变异，以 `--list` 为准：有人指着的不删 / 读不了就整轮不删 / 只认本服务的运行时根 /
+  current 是真目录就不动 / 起不来就不换靶、也不让人去指它 / 杂音不算应答 / 崩了不说成按设计拒绝 /
+  **没点名缺哪个配置项的退出不算「按设计拒绝」** / **写不进 stdin 不算起不来（它可能退得比我们
+  发请求还快 —— CI 的 amd64 机器上真撞过 broken pipe）** / 收尾整组杀 / current 没真的换靶就不迁 /
+  钉版不动 / 带注释不写回 / 改写前先备份 / **argv 形态与 `~` 开头的 command 也要迁** /
+  **迁移结论的 JSON 不带 env（凭据）** / **删不掉的不报成已删** / **换靶之后读回核对** /
+  **别人正在用的临时软链不删**……）。它变异的是**行为**、
+  不是运行时扫源码的守卫 ⇒ 只拷**本仓**一份副本（`GOWORK=off`），不需要工作集。
+  ⚠️ 开跑前先静态核一遍每条的 `-run` 正则匹配得到真实测试（没匹配上时 go test 是
+  「ok [no tests to run]」，退出码 0 —— 看着像没被杀，其实根本没跑）。
+  ⚠️ 登记在案的边界（一）：「整组杀之后再补一刀」那条只在 macOS 断言（依赖内核里 fork 与
+  `kill(-pgid)` 的竞态，别的内核未必复现）；其余各平台都判红。豁免要拿**证据**：那条测试
+  必须在输出里真的跑过并且过了；被改名、被 Skip、`-run` 没匹配上，都仍算漏网。
+  ⚠️ 登记在案的边界（二）：「等一个空闲名字要**有界**」没法变异 —— 把上界拿掉的变异是个
+  死循环，测试不是变红而是挂起 ⇒ 它由 `TestPublishStopsWaitingWhenEveryNameIsTaken`
+  的断言本身盯着，不在这份清单里。
+  ⚠️ 它还逮到过一条**空转的测试**：文本 reader 的用例第一版写成了合法 JSON，走的是解析路径，
+  「还原转义的反斜杠」那一行根本没被执行 ⇒ 变异仍绿 ⇒ 改成带注释的 jsonc 才算真测。
 - ⚠️ **`mutate-audit.py` 与 `mutate-version-guard.py` 这两条用的注入方式不一样，而且是有原因的**：
   版本守卫**在运行时扫源码树**（`go/parser` 读全仓的 .go 文件自己判断）⇒
   **overlay 只影响编译器、看不见运行时的读盘** ⇒ 用 overlay 注入的源码树变异

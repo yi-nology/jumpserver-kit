@@ -107,6 +107,10 @@ jobs:
         working-directory: kit
         run: python3 script/test_check_tool_docs.py
 
+      - name: Test the release chain's publish step
+        working-directory: kit
+        run: python3 script/test_release.py
+
       - name: Upload coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
@@ -174,6 +178,7 @@ jobs:
           echo "$changed" | grep -qE 'pkg/(reg|render|errs|httpapi|testsupport|risk)/|model/jms/|mutate-primitive' && add script/mutate-primitive-guards.py
           echo "$changed" | grep -qE 'pkg/(rpcapi|faces)/|mutate-rpc' && add script/mutate-rpc-face.py
           echo "$changed" | grep -qE 'cmd/|mutate-entry' && add script/mutate-entry-layer.py
+          echo "$changed" | grep -qE 'pkg/integrations/|mutate-runtime' && add script/mutate-runtime.py
           scripts="$(echo $scripts | xargs)"
 
           if [ -z "$scripts" ]; then
