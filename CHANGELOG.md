@@ -6,6 +6,15 @@
 ## [Unreleased]
 
 ### 变更
+
+### 已知缺口（本轮新登记，**未修**）
+
+### 新增
+
+### 修复
+
+## [0.23.3] - 2026-12-26
+### 变更
 - `script/release.py`：发服务时不再每次改写 `~/.minimax/mcp.json` 的 `command`，而是把
   **跟随本服务的条目迁移到稳定指针** `…-runtime/current/<bin>` —— 跟随者 = 正主（`jms-exec` / `jumpserver`）、
   已指着 `current` 的、与正主指着同一时间戳目录的（`jms-exec-1060` 这类）；指着别的目录的条目是钉版，不动；
@@ -20,11 +29,6 @@
   三次发版后被清理 ⇒ `spawn … ENOENT`。本轮靠文档（传 `current` 路径）与 `publish-mcp.py --status` 兜；
   「自动改写成 `current`」要改本包并先发 kit tag，记为后续。
 - `release.py --dry` 仍会真跑 `--doctor`（真 koko 登录）除非加 `--no-doctor`；预检要求干净树 ⇒ 未提交的改动只能验到预检这一步。
-
-### 新增
-
-### 修复
-
 ## [0.23.2] - 2026-12-24
 ### 修复
 - 恢复 `google.golang.org/genproto` facade 间接依赖（`v0.0.0-20240227224415-6ceb2ff114de`）到 go.mod / go.sum / restore 清单：
