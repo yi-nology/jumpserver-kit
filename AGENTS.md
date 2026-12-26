@@ -242,12 +242,17 @@ import 注册表，反过来 import 就是环。
 ## 2. 铁律（违反了会白干一轮）
 
 1. **改源码 ≠ 生效。** 必须走完：`./script/build.sh` → `script/publish-mcp.py` →
-   `mcp update` → **重启会话**。只改代码就汇报「已完成」是错的。
-   ⚠️ **`publish-mcp.py` 不会改 MCP 配置** —— 配置还指着旧的运行时目录，
-   于是「真调」调的是**旧二进制**，而你会以为是新代码坏了。
-   `mcp get <server>` 看 `command` 字段，确认它指向刚发布的那一版，再真调。
+   **重启会话**。只改代码就汇报「已完成」是错的。
+   ⚠️ **连接文件要指向稳定指针** `~/.local/<服务>-runtime/current/<bin>` ——
+   `publish-mcp.py` 每次发布成功后把 `current` 换靶到新目录，指着它的连接文件
+   （MCP 配置、插件缓存）发版后**不用改**。还指着**时间戳目录**的连接文件是钉死的
+   那一版，不会自己变 ⇒「真调」调的是**旧二进制**，而你会以为是新代码坏了。
+   `python3 script/publish-mcp.py --status` 列出每份连接文件钉的是哪一版、指向的
+   二进制还在不在（有 MISSING ⇒ 退出码 1）；真调前先跑它。
    （⚠️ 本仓是**库**，没有二进制 ⇒ 这条落在两个服务仓上；改本仓时它是
-   「先发 tag、再更新两个服务的 require」。）
+   「先发 tag、再更新两个服务的 require」。`script/release.py` 发服务时会把
+   `~/.minimax/mcp.json` 里跟随本服务的条目迁移到 `current`（只迁正主与同目录的
+   跟随者，钉版不动；`current` 没真的指到新目录就不迁），之后不再改它。）
 
 2. **不要原地覆盖二进制。** 沙箱按路径执行策略，覆盖已存在路径的二进制会被 SIGKILL
    （exit 137、无 stderr）。发布必须进新的时间戳目录 —— `publish-mcp.py` 已经这么做了，
@@ -265,7 +270,7 @@ import 注册表，反过来 import 就是环。
    module cache 里已解压的副本。
 
 6. **源码树里不要留构建产物。** 产物落在 `./bin/`（服务仓）或
-   `~/.local/<...>-runtime/<stamp>/`（发布后）。
+   `~/.local/<...>-runtime/<stamp>/`（发布后；`current` 是指向其中一份的软链）。
    历史上编辑器备份文件（`main.go.1281232157774820236`）、swap 文件（`.!6188!xxx.go`）、
    零字节标记（`*-go-tmp-umask`）把源目录搞得像垃圾场，**已清理，别再产生**。
 
@@ -437,8 +442,8 @@ import 注册表，反过来 import 就是环。
    ```bash
    cd <服务仓>
    ./script/build.sh
-   python3 script/publish-mcp.py
-   # 按 publish 输出的命令 mcp update
+   python3 script/publish-mcp.py           # 发布 + 把 current 换靶到新目录
+   python3 script/publish-mcp.py --status  # 连接文件指着 current、没有 MISSING
    ```
 
 7. **真调一次。** 重启会话后用新工具跑一次真实查询，确认不是「编译过但运行挂」。
