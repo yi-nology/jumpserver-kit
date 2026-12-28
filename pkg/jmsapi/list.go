@@ -29,7 +29,7 @@ import (
 //   - an endpoint that ignores offset would otherwise be paged forever, so a
 //     row that has already been seen ends the walk.
 func (c *Client) ListAll(ctx context.Context, path string) ([]map[string]any, error) {
-	rows, _, err := c.listAll(ctx, path, nil, false)
+	rows, _, err := c.listAll(ctx, path, nil)
 	return rows, err
 }
 
@@ -39,7 +39,7 @@ func (c *Client) ListAll(ctx context.Context, path string) ([]map[string]any, er
 // usually has: the parameters are values, not a string to be concatenated
 // onto a path.
 func (c *Client) ListAllQuery(ctx context.Context, path string, query url.Values) ([]map[string]any, error) {
-	rows, _, err := c.listAll(ctx, path, query, false)
+	rows, _, err := c.listAll(ctx, path, query)
 	return rows, err
 }
 
@@ -61,7 +61,7 @@ func (c *Client) ListAllQuery(ctx context.Context, path string, query url.Values
 // The count is the one the server reported for the FILTERED collection, so
 // it is the number the local filter is measured against.
 func (c *Client) ListAllCounted(ctx context.Context, path string, query url.Values) ([]map[string]any, int, error) {
-	return c.listAll(ctx, path, query, true)
+	return c.listAll(ctx, path, query)
 }
 
 // cloneValues copies a query so a walk can add its own parameters without
@@ -82,10 +82,11 @@ func cloneValues(v url.Values) url.Values {
 // stop condition, mid-walk error wording) are subtle and easy to let drift
 // between two copies.
 //
-// counted selects the counted semantics: the server's EnvelopeCount is
-// tracked and, when positive, ends the walk once every row it reports has
-// been read.
-func (c *Client) listAll(ctx context.Context, path string, extra url.Values, counted bool) ([]map[string]any, int, error) {
+// The server's EnvelopeCount is ALWAYS tracked: a short page is only the
+// end when the server did not report more rows than were read. Gating this on
+// counted=true made every uncounted walker silently drop the rows a clamped
+// endpoint left beyond the first page.
+func (c *Client) listAll(ctx context.Context, path string, extra url.Values) ([]map[string]any, int, error) {
 	const page = 1000
 	var out []map[string]any
 	seen := map[string]bool{}
@@ -138,12 +139,11 @@ func (c *Client) listAll(ctx context.Context, path string, extra url.Values, cou
 			}
 			return out, serverTotal, fmt.Errorf("page at offset %d: %w", offset, err)
 		}
-		if counted {
-			// The server's own count is the total of the collection it was
-			// asked about, not of this page.
-			if n := EnvelopeCount(raw); n > 0 {
-				serverTotal = n
-			}
+		// The server's own count is the total of the collection it was
+		// asked about, not of this page. Read it on every walk (not only the
+		// counted one): it is the only way to tell a clamped page from the end.
+		if n := EnvelopeCount(raw); n > 0 {
+			serverTotal = n
 		}
 		for _, r := range rows {
 			var m map[string]any
@@ -172,7 +172,7 @@ func (c *Client) listAll(ctx context.Context, path string, extra url.Values, cou
 		}
 		// Stop when the server says there is nothing more: the count is the
 		// collection's size and every row of it has been read.
-		if counted && serverTotal > 0 && len(out) >= serverTotal {
+		if serverTotal > 0 && len(out) >= serverTotal {
 			return out, serverTotal, nil
 		}
 		if len(rows) == 0 {
@@ -185,7 +185,7 @@ func (c *Client) listAll(ctx context.Context, path string, extra url.Values, cou
 			// rows so far are a window, not the collection. Continue from
 			// the rows it actually returned; the seen-key check above
 			// stops an endpoint that ignores offset.
-			if counted && serverTotal > len(out) {
+			if serverTotal > len(out) {
 				offset += len(rows)
 				continue
 			}

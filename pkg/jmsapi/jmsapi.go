@@ -505,7 +505,17 @@ func (c *Client) doBinaryOnce(ctx context.Context, path string) ([]byte, error) 
 // means the token itself is wrong — which repeating does not fix.
 func (c *Client) attempt(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	if !IsReadMethod(method) {
-		return c.doOnce(ctx, method, path, query, body, out)
+		err := c.doOnce(ctx, method, path, query, body, out)
+		if c.staleBearer(err) {
+			// A write is NEVER repeated (the 401 may have come from a view
+			// with side effects), but the cached Bearer token WAS refused:
+			// leave it in place and every later write keeps presenting the
+			// same dead token. Invalidate it so the next call logs in
+			// again, and tell the caller why its call failed.
+			c.invalidateBearer()
+			return fmt.Errorf("%w (the cached Bearer token was invalidated after 401; retry the call to authenticate again)", err)
+		}
+		return err
 	}
 	_, err := withBearerRefresh(c, func() (struct{}, error) {
 		return struct{}{}, c.doOnce(ctx, method, path, query, body, out)
