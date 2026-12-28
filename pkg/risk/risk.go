@@ -666,6 +666,14 @@ func judgeInvocation(name string, args []string, depth int) bool {
 		// eval executes its arguments as shell text.
 		return RequiresConfirmation(classify(unescapeQuotes(strings.Join(args, " ")), depth+1))
 	}
+	if name == "env" {
+		// `env -S 'rm -rf /'`：-S/--split-string 的值本身就是一条 shell
+		// 命令行，env 把它拆词后执行。旧版把它当普通 flag 值跳过 ⇒ 载荷
+		// 根本没进判定，整句落 MODIFY 免确认。按 shell 文本递归 classify。
+		if s := envSplitString(args); s != "" {
+			return RequiresConfirmation(classify(unescapeQuotes(s), depth+1))
+		}
+	}
 	if real, rest, wrapped := peelWrapper(name, args); wrapped {
 		return judgeInvocation(real, rest, depth+1)
 	}
@@ -738,13 +746,21 @@ func isShell(name string) bool {
 // argument, so the peel lands on the command and not on a flag's value
 // (`sudo -u root rm …` must not judge "root").
 var peelValueFlags = map[string]map[string]bool{
-	"sudo":    {"-u": true, "-g": true, "-h": true, "-p": true, "-C": true, "-D": true, "-T": true, "-r": true, "-t": true, "-U": true},
+	"sudo": {
+		"-u": true, "-g": true, "-h": true, "-p": true, "-C": true, "-D": true, "-T": true, "-r": true, "-t": true, "-U": true,
+		"--user": true, "--group": true, "--host": true, "--prompt": true, "--close-from": true,
+		"--chdir": true, "--command-timeout": true, "--other-user": true, "--role": true, "--type": true,
+	},
 	"timeout": {"-k": true, "-s": true, "--kill-after": true, "--signal": true},
-	"env":     {"-u": true, "-C": true, "-S": true},
-	"xargs":   {"-I": true, "-L": true, "-n": true, "-P": true, "-s": true, "-d": true, "-E": true, "-e": true, "-i": true, "-l": true, "--replace": true, "--max-lines": true, "--max-args": true, "--max-procs": true, "--max-chars": true, "--delimiter": true, "--eof": true, "--arg-file": true},
-	"nice":    {"-n": true, "--adjustment": true},
-	"stdbuf":  {"-i": true, "-o": true, "-e": true},
-	"ionice":  {"-c": true, "-n": true, "-p": true, "-u": true},
+	"env": {
+		"-u": true, "-C": true, "-S": true,
+		"--unset": true, "--chdir": true, "--split-string": true,
+		"--block-signal": true, "--default-signal": true, "--ignore-signal": true,
+	},
+	"xargs":  {"-I": true, "-L": true, "-n": true, "-P": true, "-s": true, "-d": true, "-E": true, "-e": true, "-i": true, "-l": true, "--replace": true, "--max-lines": true, "--max-args": true, "--max-procs": true, "--max-chars": true, "--delimiter": true, "--eof": true, "--arg-file": true},
+	"nice":   {"-n": true, "--adjustment": true},
+	"stdbuf": {"-i": true, "-o": true, "-e": true},
+	"ionice": {"-c": true, "-n": true, "-p": true, "-u": true},
 }
 
 // peelBare names the wrappers whose arguments start at the first word that
@@ -798,12 +814,35 @@ func skipFlags(args []string, valueFlags map[string]bool) int {
 			return i
 		}
 		if valueFlags[a] {
+			if i+1 >= len(args) {
+				// 取值 flag 位于末尾（截断命令）：已经没有下一个词可吃，
+				// 返回 len(args) 而不是 i+2（后者会让调用方切片越界 panic）。
+				return len(args)
+			}
 			i += 2 // 取值 flag 的值不是命令
 			continue
 		}
 		i++
 	}
-	return i
+	return len(args)
+}
+
+// envSplitString 取 env 的 -S/--split-string 载荷（可多个，拼成一行）。
+func envSplitString(args []string) string {
+	var parts []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-S" || a == "--split-string":
+			if i+1 < len(args) {
+				parts = append(parts, args[i+1])
+				i++
+			}
+		case strings.HasPrefix(a, "--split-string="):
+			parts = append(parts, strings.TrimPrefix(a, "--split-string="))
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // elsewhereRule 是「别处执行」包装器的内层定位规则：载荷跑在容器里、别的
@@ -906,6 +945,26 @@ func sshRemoteText(args []string) string {
 // /:/host 当了镜像，真命令就整体判错位）。等号形态（--user=root）是单
 // token，通用路径自会跳过。
 var (
+	// containerGlobalValueFlags 是 docker/podman/nerdctl 在子命令**之前**的
+	// 全局取值选项：不先跳过它们，`docker --context prod exec web rm -rf`
+	// 的第一个操作数会被当成 "--context" 的值 "prod" 而不是 exec。
+	containerGlobalValueFlags = map[string]bool{
+		"-H": true, "--host": true,
+		"-c": true, "--context": true,
+		"--config": true,
+		"-l":       true, "--log-level": true,
+		"--tlscacert": true, "--tlscert": true, "--tlskey": true,
+		"--root": true, "--runroot": true,
+		"--storage-driver": true, "--storage-opt": true,
+		"--namespace": true, "--cgroup-manager": true,
+		"--events-backend": true, "--userns-remap": true,
+		"--tmpdir": true, "--data-root": true, "--exec-root": true,
+		"--pidfile": true, "--api": true, "--log-file": true, "--log-tag": true,
+		"--identity": true, "--url": true, "--connection": true, "--kubeconfig": true,
+		"--runtimes": true, "--conmon": true, "--cni-config-dir": true,
+		"--network-config-dir": true, "--hooks-dir": true, "--default-network": true,
+		"--cgroupns": true, "--cdi-spec-dir": true, "--secret": true,
+	}
 	containerValueFlags = map[string]bool{
 		// docker/podman exec 与 run 的并集——run 的取值 flag 远多于 exec
 		//（卷、端口、资源、网络、健康检查……）。
@@ -933,6 +992,14 @@ var (
 		"-c": true, "--container": true, "-n": true, "--namespace": true,
 		"--context": true, "--kubeconfig": true, "--cluster": true, "--user": true,
 		"--pod": true, "--pod-name": true,
+		// 全局选项：不登记值会把它后面的那个词当成子命令/操作数
+		// （`kubectl --as system:admin exec pod -- rm -rf /` 被错位）。
+		"--as": true, "--as-group": true, "--as-uid": true,
+		"--server": true, "-s": true, "--token": true,
+		"--username": true, "--password": true,
+		"--client-certificate": true, "--client-key": true, "--certificate-authority": true,
+		"--request-timeout": true, "--cache-dir": true, "-v": true, "--v": true,
+		"--tls-server-name": true,
 	}
 	chrootValueFlags = map[string]bool{
 		"--userspec": true, "--user": true, "-u": true, "--groups": true, "-g": true,
@@ -958,8 +1025,9 @@ var (
 // 第一个非 flag 操作数是容器/镜像，命令在它之后；之后没有词 = 没带命令
 // （docker run -it alpine），按原样走调用方的判定。
 func containerInner(args []string) []string {
-	rest := args
-	if len(rest) > 1 && rest[0] == "container" && rest[1] == "exec" {
+	// 先跳过全局选项（--context / -H / --host …）再认子命令。
+	rest := args[skipFlags(args, containerGlobalValueFlags):]
+	if len(rest) > 1 && rest[0] == "container" && (rest[1] == "exec" || rest[1] == "run") {
 		rest = rest[1:]
 	}
 	if len(rest) < 2 || (rest[0] != "exec" && rest[0] != "run") {
@@ -1394,15 +1462,50 @@ func miniLanguageDanger(name string, args []string) bool {
 // 措辞级探测，宁枉勿纵：误报的代价是一次确认，漏报的代价是一次免确认
 // 的执行。上游给 bashguard 补上脚本解析（tools#81）后可收紧精度。
 var (
-	// sedWriteRe 抓 w/W 写文件：行地址形态（1w f、/re/w f、2,5w f）与
-	// s///w 尾旗都落在这里——w 前允许数字、$/、分隔符，只排除字母与
-	// 反斜杠（排除字母会把 '1w' 漏掉，排除数字会把地址形态漏掉）。
+	// sedWriteRe 抓 w/W 写文件（空白分隔形态）：行地址形态（1w f、/re/w f、
+	// 2,5w f）与 s///w 尾旗都落在这里——w 前允许数字、$/、分隔符，只排除
+	// 字母与反斜杠（排除字母会把 '1w' 漏掉，排除数字会把地址形态漏掉）。
 	sedWriteRe = regexp.MustCompile(`(?:^|[^\\a-zA-Z])[wW]\s+\S`)
 	// sedExecRe 抓裸 e 命令与 s///e 尾旗（把替换结果当 shell 跑）：
 	// e 后必须是空白或串尾——'s/eval/e/' 里被替换文本中的 e 后面跟着
 	// 分隔符，不命中。
 	sedExecRe = regexp.MustCompile(`(?:^|[^\\a-zA-Z])e(?:\s|$)`)
+	// awkSystemRe 抓 system( / system ( 形态（函数名与括号间允许空白）。
+	awkSystemRe = regexp.MustCompile(`\bsystem\s*\(`)
 )
+
+// sedWCommandDanger 判 sed 脚本里有没有 w/W 写命令：空白分隔形态由
+// sedWriteRe 覆盖，再补合法但无空白的紧凑写法（1w/tmp/file、/re/w/tmp）。
+// 排除 /w/d 这种「正则地址匹配字母 w」的误报：w 紧邻的两个斜杠里，
+// 前一个斜杠前没有别的斜杠 ⇒ 它是开引号而不是闭合的地址分隔符。
+func sedWCommandDanger(script string) bool {
+	if sedWriteRe.MatchString(script) {
+		return true
+	}
+	for i := 0; i < len(script); i++ {
+		if script[i] != 'w' && script[i] != 'W' {
+			continue
+		}
+		if i > 0 {
+			prev := script[i-1]
+			if prev == '\\' || (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') {
+				continue
+			}
+		}
+		if i+1 >= len(script) {
+			continue
+		}
+		next := script[i+1]
+		if next == ' ' || next == '\t' || next == '\n' || next == '\r' {
+			continue // 空白形态归 sedWriteRe
+		}
+		if i > 0 && script[i-1] == '/' && next == '/' && strings.LastIndexAny(script[:i-1], "/") < 0 {
+			continue // /w/d：正则匹配，不是 w 命令
+		}
+		return true
+	}
+	return false
+}
 
 // sedScriptDanger collects sed's script operands（-e/--expression 的值与
 // 裸操作数）逐段探测；脚本在文件里（-f/--file）内容不可见，证明不了
@@ -1428,7 +1531,7 @@ func sedScriptDanger(args []string) bool {
 		}
 	}
 	for _, s := range scripts {
-		if sedWriteRe.MatchString(s) || sedExecRe.MatchString(s) {
+		if sedWCommandDanger(s) || sedExecRe.MatchString(s) {
 			return true
 		}
 	}
@@ -1475,17 +1578,59 @@ func awkProgramDanger(args []string) bool {
 	if prog == "" {
 		return false
 	}
-	if strings.Contains(prog, "system(") {
+	if awkSystemRe.MatchString(prog) {
 		return true
 	}
 	// 单竖线：剔除逻辑或/与后再找管道（|| 与 && 是常见 benign 组合）。
 	if strings.Contains(strings.ReplaceAll(strings.ReplaceAll(prog, "||", ""), "&&", ""), "|") {
 		return true
 	}
-	if regexp.MustCompile(`>\s*["']`).MatchString(prog) {
+	return awkRedirectDanger(prog)
+}
+
+// awkRedirectDanger 扫描 awk 程序里的输出重定向（> / >>）。awk 里 > 也是
+// 比较运算符，判据在右侧：裸数字常量（$3 > 100、NR>1）是比较；引号字符串
+// （> "f"）、变量（> f）等非数字目标一律按写文件走（宁枉勿纵）。
+func awkRedirectDanger(prog string) bool {
+	for i := 0; i < len(prog); i++ {
+		if prog[i] != '>' {
+			continue
+		}
+		j := i + 1
+		if j < len(prog) && prog[j] == '>' {
+			j++ // >>
+		} else if j < len(prog) && prog[j] == '=' {
+			i = j // >= 是比较，不是重定向
+			continue
+		}
+		for j < len(prog) && (prog[j] == ' ' || prog[j] == '\t') {
+			j++
+		}
+		if j >= len(prog) {
+			i = j - 1
+			continue
+		}
+		if awkNumberStart(prog[j:]) {
+			continue // 数值比较
+		}
 		return true
 	}
 	return false
+}
+
+// awkNumberStart 报告 s 是否以 awk 数值常量的形态开头（可带符号）。
+func awkNumberStart(s string) bool {
+	i := 0
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		i++
+	}
+	if i >= len(s) {
+		return false
+	}
+	if s[i] == '.' {
+		return i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9'
+	}
+	return s[i] >= '0' && s[i] <= '9'
 }
 
 // destructiveGit is the git subset that throws work away.
