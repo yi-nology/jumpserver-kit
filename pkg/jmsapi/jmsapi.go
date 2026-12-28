@@ -356,7 +356,11 @@ func withBearerRefresh[T any](c *Client, op func() (T, error)) (T, error) {
 // waits for the rate limiter — the shared front half of the two binary
 // reads. The caller closes resp.Body.
 func (c *Client) authedGet(ctx context.Context, path string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", c.apiURL(path), nil)
+	u, err := c.apiURL(path)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +556,10 @@ func (c *Client) retryable(method string, err error) bool {
 
 // doOnce performs one attempt.
 func (c *Client) doOnce(ctx context.Context, method, path string, query url.Values, body, out any) error {
-	u := c.apiURL(path)
+	u, err := c.apiURL(path)
+	if err != nil {
+		return err
+	}
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
@@ -641,7 +648,10 @@ func (c *Client) doOnce(ctx context.Context, method, path string, query url.Valu
 //     exact method, path, query and body, so re-encoding it would change the
 //     binding and the request would come back as "request body mismatch".
 func (c *Client) raw(ctx context.Context, method, path, query string, body []byte, headers map[string]string, timeout time.Duration) (int, []byte, error) {
-	u := c.apiURL(path)
+	u, err := c.apiURL(path)
+	if err != nil {
+		return 0, nil, err
+	}
 	if query != "" {
 		u += "?" + query
 	}
@@ -705,14 +715,68 @@ func APIPath(p string) string {
 	return "/api/v1" + p
 }
 
+// ValidateAPIPath reports whether a caller-supplied API path stays inside the
+// /api/v1 namespace. It rejects dot segments (.. / .), empty interior
+// segments (//), backslashes, embedded query/fragment characters (? #), and
+// control characters including CR/LF — including when percent-encoded.
+//
+// APIPath keeps its string signature for API compatibility (callers sign the
+// normalised form); the rejection lives at every real boundary: apiURL (used
+// by Do/raw/GetBinary/login), the resource gateway methods that splice id and
+// sub into a path, and delegation signing.
+func ValidateAPIPath(p string) error {
+	if p == "" {
+		return fmt.Errorf("invalid api path: empty")
+	}
+	if err := validateAPIPathText(p); err != nil {
+		return err
+	}
+	if decoded, err := url.PathUnescape(p); err != nil {
+		return fmt.Errorf("invalid api path %q: malformed escape", p)
+	} else if decoded != p {
+		if err := validateAPIPathText(decoded); err != nil {
+			return fmt.Errorf("invalid api path %q: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// validateAPIPathText is the shared text-level path validator (also used for
+// id and sub segments).
+func validateAPIPathText(p string) error {
+	if strings.ContainsAny(p, "?#\\") {
+		return fmt.Errorf("invalid api path %q: contains query, fragment or backslash", p)
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid api path %q: contains a control character", p)
+		}
+	}
+	if strings.Contains(p, "//") {
+		return fmt.Errorf("invalid api path %q: contains an empty path segment", p)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return fmt.Errorf("invalid api path %q: contains a dot path segment", p)
+		}
+	}
+	return nil
+}
+
 // apiURL builds the absolute URL of an API path.
 //
 // The /api/v1 prefix is added when it is missing and left alone when it is
 // already there, so a path may be written either way without producing
 // /api/v1/api/v1/... — which is what happened when the delegation scheme
 // signed the prefixed form and the token path signed the relative one.
-func (c *Client) apiURL(path string) string {
-	return c.BaseURL + APIPath(path)
+//
+// Every wire request goes through here, so this is where a traversal path is
+// refused before it can leave the /api/v1 prefix.
+func (c *Client) apiURL(path string) (string, error) {
+	if err := ValidateAPIPath(path); err != nil {
+		return "", err
+	}
+	return c.BaseURL + APIPath(path), nil
 }
 
 // retryAfter reads the wait the server asked for.

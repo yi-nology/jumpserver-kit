@@ -321,13 +321,20 @@ func (c *Client) lookupIdentity(ctx context.Context, username string) (string, s
 	}
 	userID := ""
 	for _, r := range rows {
+		// Only an EXACT (case-insensitive) username match is the user we were
+		// asked to act as. A fuzzy search or a deployment that ignores the
+		// query parameter can answer with admin first — signing the
+		// delegation credential as admin is far worse than failing here.
+		if !strings.EqualFold(strings.TrimSpace(convert.AnyToStr(r["username"])), username) {
+			continue
+		}
 		if id := convert.AnyToStr(r["id"]); id != "" {
 			userID = id
 			break
 		}
 	}
 	if userID == "" {
-		return "", "", fmt.Errorf("could not resolve a user id for %q; set JMS_DELEGATION_USER_ID", username)
+		return "", "", fmt.Errorf("could not resolve a user id for %q (no exact username match); set JMS_DELEGATION_USER_ID", username)
 	}
 	orgs, err := c.List(ctx, ResOrgs)
 	if err != nil {
@@ -353,6 +360,9 @@ func (c *Client) lookupIdentity(ctx context.Context, username string) (string, s
 func (c *Client) MintDelegation(cfg DelegationConfig, call DelegationCall) (string, error) {
 	if ok, why := cfg.Available(); !ok {
 		return "", fmt.Errorf("delegation unavailable: %s", why)
+	}
+	if err := ValidateAPIPath(call.Path); err != nil {
+		return "", fmt.Errorf("delegation call path: %w", err)
 	}
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
@@ -436,6 +446,12 @@ func LoadDelegationSecret() ([]byte, error) {
 		return []byte(v), nil
 	}
 	for _, p := range DelegationSecretFiles() {
+		if err := checkSecretFileMode(p); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
 		b, err := os.ReadFile(p)
 		if err == nil {
 			if v := strings.TrimSpace(string(b)); v != "" {

@@ -68,6 +68,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -221,7 +222,11 @@ func (c *Client) challengeMFA(ctx context.Context) error {
 // and repeat), while a failed LOGIN is not something repeating fixes, and
 // treating it as one would run the whole login and challenge again.
 func (c *Client) postForm(ctx context.Context, path string, body []byte) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "POST", c.apiURL(path), bytes.NewReader(body))
+	u, err := c.apiURL(path)
+	if err != nil {
+		return nil, &CredentialError{Err: err}
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", u, bytes.NewReader(body))
 	if err != nil {
 		return nil, &CredentialError{Err: err}
 	}
@@ -399,11 +404,36 @@ func loginMessage(payload map[string]any) string {
 // recommended home for a password — the environment of a long-running process
 // is readable by anything that can read /proc on Linux, and an MCP server is
 // started by an agent runtime whose environment is not a secret store.
+// checkSecretFileMode refuses a secret file that is accessible to the group
+// or others (mode & 0077 != 0). A password, TOTP secret or delegation key
+// world-readable on disk is a credential leak; the error tells the operator
+// exactly how to fix it. Missing files are reported as os.ErrNotExist so the
+// caller can try the next location. Windows has no POSIX permission bits.
+func checkSecretFileMode(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("secret file %s has overly permissive mode %04o: chmod 600 %s is required", path, perm, path)
+	}
+	return nil
+}
+
 func LoadPassword() (string, error) {
 	if v := strings.TrimSpace(os.Getenv("JUMPSERVER_PASSWORD")); v != "" {
 		return v, nil
 	}
 	for _, p := range PasswordFiles() {
+		if err := checkSecretFileMode(p); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return "", err
+		}
 		b, err := os.ReadFile(p)
 		if err == nil {
 			if v := strings.TrimSpace(string(b)); v != "" {
@@ -422,6 +452,12 @@ func LoadOTPSecret() (string, error) {
 		return v, nil
 	}
 	for _, p := range OTPSecretFiles() {
+		if err := checkSecretFileMode(p); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return "", err
+		}
 		b, err := os.ReadFile(p)
 		if err == nil {
 			if v := strings.TrimSpace(string(b)); v != "" {

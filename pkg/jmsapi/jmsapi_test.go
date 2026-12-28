@@ -297,14 +297,17 @@ func TestRawIsNotRetried(t *testing.T) {
 
 func TestAPIURLAddsThePrefixOnlyOnce(t *testing.T) {
 	c := New(Options{BaseURL: "http://bastion"})
-	if got := c.apiURL("/assets/assets/"); got != "http://bastion/api/v1/assets/assets/" {
-		t.Errorf("apiURL = %q", got)
+	for _, in := range []string{"/assets/assets/", "/api/v1/assets/assets/", "assets/assets/"} {
+		got, err := c.apiURL(in)
+		if err != nil {
+			t.Fatalf("apiURL(%q): %v", in, err)
+		}
+		if got != "http://bastion/api/v1/assets/assets/" {
+			t.Errorf("apiURL(%q) = %q", in, got)
+		}
 	}
-	if got := c.apiURL("/api/v1/assets/assets/"); got != "http://bastion/api/v1/assets/assets/" {
-		t.Errorf("apiURL on an already-prefixed path = %q", got)
-	}
-	if got := c.apiURL("assets/assets/"); got != "http://bastion/api/v1/assets/assets/" {
-		t.Errorf("apiURL on a relative path = %q", got)
+	if _, err := c.apiURL("/../../admin"); err == nil {
+		t.Error("apiURL must refuse a traversal path")
 	}
 }
 

@@ -51,8 +51,44 @@ package jmsapi
 
 import (
 	"context"
+	"fmt"
 	"net/url"
+	"strings"
 )
+
+// validateID rejects an item identifier that would escape its own path
+// segment (slash, dot segments, query/fragment, control characters).
+func validateID(id string) error {
+	if id == "" {
+		return fmt.Errorf("invalid item id: empty")
+	}
+	if strings.Contains(id, "/") {
+		return fmt.Errorf("invalid item id %q: contains a slash", id)
+	}
+	return validateAPIPathText(id)
+}
+
+// validateSub rejects a sub-resource path that would escape the collection:
+// empty segments, dot segments, query/fragment, backslashes, control chars.
+// Multi-segment subs (permissions/tree) and a trailing slash are allowed.
+func validateSub(sub string) error {
+	if sub == "" {
+		return fmt.Errorf("invalid sub-resource: empty")
+	}
+	if err := validateAPIPathText(sub); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSuffix(sub, "/")
+	if trimmed == "" {
+		return fmt.Errorf("invalid sub-resource %q: empty", sub)
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == "" {
+			return fmt.Errorf("invalid sub-resource %q: contains an empty path segment", sub)
+		}
+	}
+	return nil
+}
 
 // Resource names a collection on the bastion.
 //
@@ -230,6 +266,9 @@ func DelegationPath(res Resource) string {
 
 // Get reads one item of a collection.
 func (c *Client) Get(ctx context.Context, res Resource, id string, out any) error {
+	if err := validateID(id); err != nil {
+		return err
+	}
 	return c.Do(ctx, "GET", string(res)+id+"/", nil, nil, out)
 }
 
@@ -263,6 +302,12 @@ func (c *Client) ListCounted(ctx context.Context, res Resource, q url.Values) ([
 // ListSub reads the rows of a sub-resource of an item — the accounts of a
 // permission, the assets of a user.
 func (c *Client) ListSub(ctx context.Context, res Resource, id, sub string) ([]map[string]any, error) {
+	if err := validateID(id); err != nil {
+		return nil, err
+	}
+	if err := validateSub(sub); err != nil {
+		return nil, err
+	}
 	return c.ListAll(ctx, string(res)+id+"/"+sub+"/")
 }
 
@@ -273,6 +318,12 @@ func (c *Client) ListSub(ctx context.Context, res Resource, id, sub string) ([]m
 // It is ListSub for a view the server selects: the caller names the
 // resource and the filter, not the path with a query concatenated onto it.
 func (c *Client) ListSubQuery(ctx context.Context, res Resource, id, sub string, q url.Values) ([]map[string]any, error) {
+	if err := validateID(id); err != nil {
+		return nil, err
+	}
+	if err := validateSub(sub); err != nil {
+		return nil, err
+	}
 	return c.ListAllQuery(ctx, string(res)+id+"/"+sub+"/", q)
 }
 
@@ -286,11 +337,23 @@ func (c *Client) ListInto(ctx context.Context, res Resource, out *[]map[string]a
 
 // ListSubInto reads the rows of a sub-resource into the caller's slice.
 func (c *Client) ListSubInto(ctx context.Context, res Resource, id, sub string, out *[]map[string]any) error {
+	if err := validateID(id); err != nil {
+		return err
+	}
+	if err := validateSub(sub); err != nil {
+		return err
+	}
 	return c.ListIntoPath(ctx, string(res)+id+"/"+sub+"/", out)
 }
 
 // Sub reads a sub-resource of an item.
 func (c *Client) Sub(ctx context.Context, res Resource, id, sub string, out any) error {
+	if err := validateID(id); err != nil {
+		return err
+	}
+	if err := validateSub(sub); err != nil {
+		return err
+	}
 	return c.Do(ctx, "GET", string(res)+id+"/"+sub+"/", nil, nil, out)
 }
 
@@ -302,17 +365,32 @@ func (c *Client) Post(ctx context.Context, res Resource, body, out any) error {
 // PostSub triggers an action on an item — terminating a session, testing an
 // asset's connectivity.
 func (c *Client) PostSub(ctx context.Context, res Resource, id, sub string, body, out any) error {
+	if err := validateID(id); err != nil {
+		return err
+	}
+	if err := validateSub(sub); err != nil {
+		return err
+	}
 	return c.Do(ctx, "POST", string(res)+id+"/"+sub+"/", nil, body, out)
 }
 
 // Patch changes an item.
 func (c *Client) Patch(ctx context.Context, res Resource, id string, body, out any) error {
+	if err := validateID(id); err != nil {
+		return err
+	}
 	return c.Do(ctx, "PATCH", string(res)+id+"/", nil, body, out)
 }
 
 // Put replaces a sub-resource of an item — a user's password, the assets
 // filed under a node.
 func (c *Client) Put(ctx context.Context, res Resource, id, sub string, body, out any) error {
+	if err := validateID(id); err != nil {
+		return err
+	}
+	if err := validateSub(sub); err != nil {
+		return err
+	}
 	return c.Do(ctx, "PUT", string(res)+id+"/"+sub+"/", nil, body, out)
 }
 
@@ -323,5 +401,8 @@ func (c *Client) PutAll(ctx context.Context, res Resource, body, out any) error 
 
 // Delete removes an item.
 func (c *Client) Delete(ctx context.Context, res Resource, id string) error {
+	if err := validateID(id); err != nil {
+		return err
+	}
 	return c.Do(ctx, "DELETE", string(res)+id+"/", nil, nil, nil)
 }
