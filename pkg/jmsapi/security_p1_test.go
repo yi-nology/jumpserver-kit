@@ -64,8 +64,8 @@ func TestGatewayAndTransportRejectPathTraversal(t *testing.T) {
 	// 直接走传输层 / 委派签名的路径同样必须被拒绝。
 	var out map[string]any
 	for _, bad := range []string{
-		"/../../admin", "/assets/../users/", "/assets//assets/", "/assets/?x=1",
-		"/assets/#frag", "/%2e%2e/admin", "/assets/\r\nX",
+		"/../../admin", "/assets/../users/", "/assets//assets/", "/../?x=1",
+		"/assets/#frag", "/assets/?x=1#frag", "/%2e%2e/admin", "/assets/\r\nX",
 	} {
 		if err := c.Do(ctx, "GET", bad, nil, nil, &out); err == nil {
 			t.Errorf("Do(%q) = nil, want an error", bad)
@@ -114,6 +114,46 @@ func TestValidateAPIPathTable(t *testing.T) {
 	for _, p := range good {
 		if err := ValidateAPIPath(p); err != nil {
 			t.Errorf("ValidateAPIPath(%q) = %v, want nil", p, err)
+		}
+	}
+}
+
+// #62 回归：查询串（adhoc gather 报告的 ?asset_id=）必须保留——apiURL 只校验
+// 路径段：? 之前不得穿越，? 之后是数据（list.go 的「路径自带查询」约定同源）。
+func TestGatewayKeepsQueryOnAPath(t *testing.T) {
+	var gotPath, gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+		if strings.HasSuffix(r.URL.Path, "/adhoc/") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("report-body"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"count":0,"results":[]}`))
+	}))
+	defer srv.Close()
+	c := New(Options{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	ctx := context.Background()
+
+	body, err := c.GetBinary(ctx, string(ResGatherAdhoc)+"?asset_id=asset-1")
+	if err != nil {
+		t.Fatalf("GetBinary with a query on the path was rejected: %v", err)
+	}
+	if string(body) != "report-body" {
+		t.Errorf("body = %q, want report-body", body)
+	}
+	if gotPath != "/api/v1/accounts/gather-account-executions/adhoc/" || gotQuery != "asset_id=asset-1" {
+		t.Errorf("bastion saw path=%q query=%q, want /api/v1/accounts/gather-account-executions/adhoc/ + asset_id=asset-1", gotPath, gotQuery)
+	}
+
+	var out map[string]any
+	if err := c.Do(ctx, "GET", "/assets/assets/?asset_id=id-1", nil, nil, &out); err != nil {
+		t.Errorf("Do with a query on the path was rejected: %v", err)
+	}
+	for _, bad := range []string{"/../?asset_id=1", "/assets/?x=1#frag", "/assets/?x=\r\nX", "?asset_id=1"} {
+		if err := c.Do(ctx, "GET", bad, nil, nil, &out); err == nil {
+			t.Errorf("Do(%q) = nil, want an error", bad)
 		}
 	}
 }

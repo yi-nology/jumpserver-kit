@@ -732,7 +732,8 @@ func APIPath(p string) string {
 //
 // APIPath keeps its string signature for API compatibility (callers sign the
 // normalised form); the rejection lives at every real boundary: apiURL (used
-// by Do/raw/GetBinary/login), the resource gateway methods that splice id and
+// by Do/raw/GetBinary/login — for the path portion, a trailing query string
+// is allowed and left intact), the resource gateway methods that splice id and
 // sub into a path, and delegation signing.
 func ValidateAPIPath(p string) error {
 	if p == "" {
@@ -782,11 +783,45 @@ func validateAPIPathText(p string) error {
 //
 // Every wire request goes through here, so this is where a traversal path is
 // refused before it can leave the /api/v1 prefix.
+//
+// A path MAY carry a query string (the adhoc gather report reads
+// ?asset_id=..., and a list path may already have a query merged by listAll).
+// Only the path portion is validated by ValidateAPIPath — a query cannot move
+// the path — while the whole string is refused for fragments, backslashes and
+// control characters.
 func (c *Client) apiURL(path string) (string, error) {
-	if err := ValidateAPIPath(path); err != nil {
+	if err := validateAPIPathQuery(path); err != nil {
 		return "", err
 	}
 	return c.BaseURL + APIPath(path), nil
+}
+
+// validateAPIPathQuery validates a wire path that may carry a query string.
+//
+// It splits at the first '?' and validates the path portion with
+// ValidateAPIPath; the query portion stays intact (it is data, not a path).
+// The whole string is refused for '#' (fragments), backslashes and control
+// characters — including CR/LF — before anything is put on the wire.
+func validateAPIPathQuery(p string) error {
+	if p == "" {
+		return fmt.Errorf("invalid api path: empty")
+	}
+	pathPart := p
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		pathPart = p[:i]
+		if strings.ContainsRune(p[i+1:], '#') {
+			return fmt.Errorf("invalid api path %q: contains a fragment", p)
+		}
+	}
+	if strings.Contains(p, `\`) {
+		return fmt.Errorf("invalid api path %q: contains a backslash", p)
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid api path %q: contains a control character", p)
+		}
+	}
+	return ValidateAPIPath(pathPart)
 }
 
 // retryAfter reads the wait the server asked for.
