@@ -10,6 +10,11 @@
 ### 已知缺口（本轮新登记，**未修**）
 
 ### 新增
+
+### 修复
+
+## [0.24.1] - 2026-12-28
+### 新增
 - `jmsapi.ValidateAPIPath`：路径段校验（拒绝 `..` 路径穿越、内嵌查询符与控制字符），网关方法、`apiURL` 传输层与委派签名路径共用（#62）。
 
 ### 修复
@@ -21,7 +26,6 @@
 - `pkg/jmsapi` 写请求遇过期 Bearer 401：`invalidateBearer()` 清缓存并在错误里提示重试；写请求本身仍不自动重发（#63）。
 - `pkg/rpcapi`：`execFace.Invoke` 入口判 `call == nil`，返回错误而不是 nil 解引用 panic（#65）。
 - `pkg/httpapi`：`http.Server` 配 `ReadHeaderTimeout: 10s` 与 `IdleTimeout: 120s`；invoke 先 `bytes.TrimSpace` 再校验 JSON 对象，带前导空白的合法 JSON 不再被拒（#66）。
-
 ## [0.24.0] - 2026-12-26
 ### 变更
 - **发布逻辑 Go 化**：两个服务仓的 `script/publish-mcp.py`（及其测试）移除。发布到运行时目录、启动自检、
