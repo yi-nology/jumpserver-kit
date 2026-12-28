@@ -10,8 +10,17 @@
 ### 已知缺口（本轮新登记，**未修**）
 
 ### 新增
+- `jmsapi.ValidateAPIPath`：路径段校验（拒绝 `..` 路径穿越、内嵌查询符与控制字符），网关方法、`apiURL` 传输层与委派签名路径共用（#62）。
 
 ### 修复
+- `pkg/risk`：`skipFlags` 末尾遇取值旗标返回 `len(args)`，`nsenter -t` / `systemd-run -p` / `watch -n` 缺参数不再切片越界 panic（#58）。
+- `pkg/risk` 高危命令免确认绕过收口：`sudo`/`env` 长选项、`env -S` 载荷递归分类、`docker`/`podman`/`nerdctl` 全局选项、`kubectl` 全局值选项、`awk` 的 `system(` 与非数值重定向、`sed` 的 `1w/tmp/file` 紧凑写法（#59）。
+- `pkg/jmsapi` 委派身份自动解析：`lookupIdentity` 必须精确（忽略大小写）匹配返回的 `username` 才采信 `id`，否则拒绝签发——防 AI 委派凭据错签给 admin 或其他用户（#60）。
+- `pkg/jmsapi` 密钥文件权限：密码 / TOTP / 委派密钥文件在 POSIX 上拒绝组或其他用户可读（权限过宽），报错提示 `chmod 600`（#64）。
+- `pkg/jmsapi` 分页：`listAll` 始终读取服务端 `EnvelopeCount`，`ListAll` / `ListAllQuery` 在夹断端点继续翻页，不再静默丢后半部分数据（#61）。
+- `pkg/jmsapi` 写请求遇过期 Bearer 401：`invalidateBearer()` 清缓存并在错误里提示重试；写请求本身仍不自动重发（#63）。
+- `pkg/rpcapi`：`execFace.Invoke` 入口判 `call == nil`，返回错误而不是 nil 解引用 panic（#65）。
+- `pkg/httpapi`：`http.Server` 配 `ReadHeaderTimeout: 10s` 与 `IdleTimeout: 120s`；invoke 先 `bytes.TrimSpace` 再校验 JSON 对象，带前导空白的合法 JSON 不再被拒（#66）。
 
 ## [0.24.0] - 2026-12-26
 ### 变更
