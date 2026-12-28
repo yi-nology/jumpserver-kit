@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/oekit/concurrency/async"
 
@@ -55,7 +56,14 @@ func Start(r *reg.Registry, opts ServeOptions) (*http.Server, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("listen on %s: %w", opts.Addr, err)
 	}
-	srv := &http.Server{Handler: surf.Handler()}
+	// ReadHeaderTimeout bounds a slow/incomplete header (Slowloris), and
+	// IdleTimeout reaps idle keep-alive connections. Both were unset before
+	// (#66), which lets one client hold connections open indefinitely.
+	srv := &http.Server{
+		Handler:           surf.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	// ⚠️ async.GoSafe，不是裸 `go func()`：裸 goroutine 没有 recover，
 	// 里面的 panic 会把整个进程带走（连同留痕的写盘）—— 仓里的
 	// TestNoBareGoroutines 会拦裸 goroutine。

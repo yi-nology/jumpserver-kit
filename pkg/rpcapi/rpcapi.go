@@ -185,6 +185,9 @@ func (e *execFace) authorize(got string) bool {
 // are transport errors (no trail line); unknown tools and gate refusals
 // are ANSWERS (is_error); a session failure is a transport error.
 func (e *execFace) Invoke(ctx context.Context, call *jmsrpc.ToolCall) (*jmsrpc.InvokeResult_, error) {
+	if call == nil {
+		return nil, errors.New("empty tool call request")
+	}
 	if !e.authorize(call.Token) {
 		return nil, errors.New("unauthorized: the call must carry the RPC token")
 	}
