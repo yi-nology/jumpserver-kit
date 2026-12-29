@@ -769,9 +769,27 @@ var peelBare = map[string]bool{
 	"nohup": true, "setsid": true, "exec": true, "command": true, "builtin": true,
 }
 
+// multicallWrappers 是多调用二进制（Kit#75）：首个非旗标操作数是 applet，
+// 其余参数交给该 applet 执行（busybox sh -c … / busybox rm -rf …）。不剥壳
+// 时只看外层命令名 busybox ⇒ 任意 applet 落 MODIFY 免确认。
+var multicallWrappers = map[string]bool{
+	"busybox": true,
+	"toybox":  true,
+}
+
 // peelWrapper strips one wrapper layer. ok is false when name is not a
 // wrapper (or carries no inner command), and the caller judges it as-is.
 func peelWrapper(name string, args []string) (inner string, rest []string, ok bool) {
+	if multicallWrappers[name] {
+		i := 0
+		for i < len(args) && strings.HasPrefix(args[i], "-") && args[i] != "-" {
+			i++ // 跳过 busybox/toybox 自身的全局旗标，落在 applet 上
+		}
+		if i >= len(args) {
+			return "", nil, false
+		}
+		return args[i], args[i+1:], true
+	}
 	vf, isWrapper := peelValueFlags[name]
 	if !isWrapper && !peelBare[name] {
 		return "", nil, false
@@ -881,21 +899,116 @@ var peelElsewhere = map[string]elsewhereRule{
 	"ssh": {text: sshRemoteText},
 	// rsync 的 -e / --rsh / --rsync-path 也是**一条命令**（前者本机起，后者远端起）。
 	"rsync": {text: rsyncProgramText},
+	// vim/vi/nvim 的 -c/--cmd/+cmd 与 socat 的 EXEC:/SYSTEM: 地址会把
+	// 载荷交给子进程执行（kit#76）：取出来按 shell 文本递归判。
+	"vim":   {text: vimShellText},
+	"vi":    {text: vimShellText},
+	"nvim":  {text: vimShellText},
+	"socat": {text: socatProgramText},
 }
 
 // tarProgramText 取出 tar 会去执行的那条命令行（没有就返回空）。
-// ⚠️ 三个旗标是同一条纪律的三个拼写：--to-command / --use-compress-program / -I。
+// ⚠️ 同一纪律的多个拼写：--to-command / --use-compress-program /
+// --rsh-command / -I / --info-script / -F，以及 GNU tar 的
+// --checkpoint-action=exec=<cmd>（配合 --checkpoint=1 必触发，kit#76）。
 func tarProgramText(args []string) string {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		for _, long := range []string{"--to-command=", "--use-compress-program=", "--rsh-command="} {
+		for _, long := range []string{"--to-command=", "--use-compress-program=", "--rsh-command=", "--info-script=", "--new-volume-script="} {
 			if v, ok := strings.CutPrefix(a, long); ok {
 				return v
 			}
 		}
-		if a == "--to-command" || a == "--use-compress-program" || a == "--rsh-command" || a == "-I" {
+		if v, ok := strings.CutPrefix(a, "--checkpoint-action="); ok {
+			if s := tarCheckpointExec(v); s != "" {
+				return s
+			}
+			continue
+		}
+		if a == "--checkpoint-action" {
+			if i+1 < len(args) {
+				i++
+				if s := tarCheckpointExec(args[i]); s != "" {
+					return s
+				}
+			}
+			continue
+		}
+		if a == "--to-command" || a == "--use-compress-program" || a == "--rsh-command" || a == "--info-script" || a == "--new-volume-script" || a == "-I" || a == "-F" {
 			if i+1 < len(args) {
 				return args[i+1]
+			}
+		}
+	}
+	return ""
+}
+
+// tarCheckpointExec 取 --checkpoint-action 的 exec=<cmd> 载荷（其它动作
+// 如 dot/echo 不执行命令）；非 exec 动作返回空。
+func tarCheckpointExec(action string) string {
+	if v, ok := strings.CutPrefix(action, "exec="); ok {
+		return v
+	}
+	return ""
+}
+
+// vimShellText 取 vim/vi/nvim 会交给子进程执行的 ex 命令载荷：-c/--cmd
+// 的独立值与内联形、+cmd 形态。只认 shell 逃逸 :!cmd 与 system(...)；
+// 其它 ex 命令（:set、:wq）返回空。
+func vimShellText(args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		var cmd string
+		switch {
+		case a == "-c" || a == "--cmd":
+			if i+1 < len(args) {
+				cmd = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "--cmd="):
+			cmd = strings.TrimPrefix(a, "--cmd=")
+		case strings.HasPrefix(a, "-c") && len(a) > 2:
+			cmd = a[2:]
+		case strings.HasPrefix(a, "+") && len(a) > 1:
+			cmd = a[1:]
+		}
+		if s := vimExShell(cmd); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// vimExShell 从一条 ex 命令里取出要执行的 shell 文本：:!cmd 的 cmd 与
+// call system('cmd') 的引号内容。不认识的 ex 命令返回空（不是 shell）。
+func vimExShell(cmd string) string {
+	c := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cmd), ":"))
+	if strings.HasPrefix(c, "!") {
+		return strings.TrimSpace(c[1:])
+	}
+	i := strings.Index(c, "system(")
+	if i < 0 {
+		return ""
+	}
+	rest := strings.TrimLeft(c[i+len("system("):], " 	")
+	if rest == "" || (rest[0] != '\'' && rest[0] != '"') {
+		return ""
+	}
+	q := rest[0]
+	if end := strings.IndexByte(rest[1:], q); end >= 0 {
+		return rest[1 : 1+end]
+	}
+	return ""
+}
+
+// socatProgramText 取 socat 地址里的 EXEC:/SYSTEM: 命令载荷（socat 会
+// 把它交给子进程执行）；普通地址（TCP、OPEN、-）返回空。
+func socatProgramText(args []string) string {
+	for _, a := range args {
+		up := strings.ToUpper(a)
+		for _, p := range []string{"EXEC:", "SYSTEM:"} {
+			if strings.HasPrefix(up, p) && len(a) > len(p) {
+				return a[len(p):]
 			}
 		}
 	}
@@ -1549,7 +1662,13 @@ func awkProgramDanger(args []string) bool {
 		"-i": true, "--include": true, "-p": true, "--profile": true,
 		"-o": true, "--pretty-print": true,
 	}
-	prog := ""
+	// -v/-F/--assign/--field-separator 的**独立形**才吃下一个词；
+	// 带值短形（-F:、-vx=1、--assign=x=1）自带值，不跳。
+	valueFlags := map[string]bool{
+		"-v": true, "-F": true, "--assign": true, "--field-separator": true,
+	}
+	var progs []string
+	hasProgramFlag := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if awkFileFlags[a] || (len(a) > 2 && strings.HasPrefix(a, "-f")) {
@@ -1557,27 +1676,40 @@ func awkProgramDanger(args []string) bool {
 			return true
 		}
 		switch {
-		case a == "-e":
+		case a == "--":
+			// 分隔符本身不是程序，也不吃下一个词；下一个词是裸操作数。
+		case a == "-e" || a == "--source":
+			hasProgramFlag = true
 			if i+1 < len(args) {
-				prog = args[i+1]
+				progs = append(progs, args[i+1])
+				i++
+			}
+		case strings.HasPrefix(a, "--source="):
+			hasProgramFlag = true
+			progs = append(progs, strings.TrimPrefix(a, "--source="))
+		case valueFlags[a]:
+			if i+1 < len(args) {
 				i++
 			}
 		case strings.HasPrefix(a, "-") && len(a) > 1:
-			// 其余 flag：-v/--assign、-F 取值要跳过它们的值。
-			if i+1 < len(args) && !strings.Contains(a, "=") {
-				// 保守跳过下一个词当值——只有 -v/-F/--assign 需要跳，
-				// 其它（如 --）误跳一个词也无碍（程序多为裸操作数）。
-				i++
-			}
+			// 其余 flag（含自带值的短形 -F: / -vx=1 / --assign=x=1）不吃下一个词。
 		default:
-			if prog == "" {
-				prog = a // awk 的第一个裸操作数是程序
+			if !hasProgramFlag {
+				progs = append(progs, a) // 无 -e/--source 时第一个裸操作数是程序
 			}
 		}
 	}
-	if prog == "" {
-		return false
+	for _, prog := range progs {
+		if awkProgramUnsafe(prog) {
+			return true
+		}
 	}
+	return false
+}
+
+// awkProgramUnsafe 判一段 awk 程序文本是否含执行/写原语（system()、单竖线
+// 管道、写文件重定向）。多条 -e 的程序逐段判，任一危险即危险。
+func awkProgramUnsafe(prog string) bool {
 	if awkSystemRe.MatchString(prog) {
 		return true
 	}
