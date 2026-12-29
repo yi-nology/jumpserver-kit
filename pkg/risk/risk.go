@@ -1549,7 +1549,13 @@ func awkProgramDanger(args []string) bool {
 		"-i": true, "--include": true, "-p": true, "--profile": true,
 		"-o": true, "--pretty-print": true,
 	}
-	prog := ""
+	// -v/-F/--assign/--field-separator 的**独立形**才吃下一个词；
+	// 带值短形（-F:、-vx=1、--assign=x=1）自带值，不跳。
+	valueFlags := map[string]bool{
+		"-v": true, "-F": true, "--assign": true, "--field-separator": true,
+	}
+	var progs []string
+	hasProgramFlag := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if awkFileFlags[a] || (len(a) > 2 && strings.HasPrefix(a, "-f")) {
@@ -1557,27 +1563,40 @@ func awkProgramDanger(args []string) bool {
 			return true
 		}
 		switch {
-		case a == "-e":
+		case a == "--":
+			// 分隔符本身不是程序，也不吃下一个词；下一个词是裸操作数。
+		case a == "-e" || a == "--source":
+			hasProgramFlag = true
 			if i+1 < len(args) {
-				prog = args[i+1]
+				progs = append(progs, args[i+1])
+				i++
+			}
+		case strings.HasPrefix(a, "--source="):
+			hasProgramFlag = true
+			progs = append(progs, strings.TrimPrefix(a, "--source="))
+		case valueFlags[a]:
+			if i+1 < len(args) {
 				i++
 			}
 		case strings.HasPrefix(a, "-") && len(a) > 1:
-			// 其余 flag：-v/--assign、-F 取值要跳过它们的值。
-			if i+1 < len(args) && !strings.Contains(a, "=") {
-				// 保守跳过下一个词当值——只有 -v/-F/--assign 需要跳，
-				// 其它（如 --）误跳一个词也无碍（程序多为裸操作数）。
-				i++
-			}
+			// 其余 flag（含自带值的短形 -F: / -vx=1 / --assign=x=1）不吃下一个词。
 		default:
-			if prog == "" {
-				prog = a // awk 的第一个裸操作数是程序
+			if !hasProgramFlag {
+				progs = append(progs, a) // 无 -e/--source 时第一个裸操作数是程序
 			}
 		}
 	}
-	if prog == "" {
-		return false
+	for _, prog := range progs {
+		if awkProgramUnsafe(prog) {
+			return true
+		}
 	}
+	return false
+}
+
+// awkProgramUnsafe 判一段 awk 程序文本是否含执行/写原语（system()、单竖线
+// 管道、写文件重定向）。多条 -e 的程序逐段判，任一危险即危险。
+func awkProgramUnsafe(prog string) bool {
 	if awkSystemRe.MatchString(prog) {
 		return true
 	}
