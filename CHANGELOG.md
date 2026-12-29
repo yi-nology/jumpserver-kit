@@ -12,10 +12,12 @@
 ### 新增
 
 ### 修复
+
+## [0.24.3] - 2026-12-29
+### 修复
 - `pkg/risk`：awk 程序参数按真实取值语义解析——`-F:` 等带值短旗不再吞掉程序文本、多条 `-e`/`--source` 逐段判定（任一危险即 DANGEROUS）、`--` 只作分隔符；危险 awk 不再落 MODIFY 免确认（#74）。
 - `pkg/risk`：新增 `busybox`/`toybox` 多调用包装器剥壳（跳过自身全局旗标取 applet，再按 applet 语义递归判定），`busybox sh -c 'rm -rf /'`、`sudo busybox rm -rf /` 等不再落 MODIFY 免确认（#75）。
 - `pkg/risk`：`tar --checkpoint-action=exec`/`--info-script`/`-F`、`vim`/`vi`/`nvim` 的 `-c`/`--cmd`/`+cmd` 内 `:!cmd`/`system(...)`、`socat EXEC:`/`SYSTEM:` 识别为危险命令；同步移除 AGENTS.md 已知缺口中的 vim 一族（#76）。
-
 ## [0.24.2] - 2026-12-28
 ### 修复
 - `pkg/jmsapi`：`apiURL` 只对 `?` 之前的路径段做穿越校验，查询串保留——修复 v0.24.1 中 `ValidateAPIPath` 在传输层误拒合法查询串路径（adhoc gather 报告 `?asset_id=`、`ListAll` 的「路径自带查询」约定）；`#` 片段、反斜杠、控制字符仍拒绝，`id`/`sub` 与委派签名路径中的 `?` 仍拒绝（#62 回归）。
