@@ -769,9 +769,27 @@ var peelBare = map[string]bool{
 	"nohup": true, "setsid": true, "exec": true, "command": true, "builtin": true,
 }
 
+// multicallWrappers 是多调用二进制（Kit#75）：首个非旗标操作数是 applet，
+// 其余参数交给该 applet 执行（busybox sh -c … / busybox rm -rf …）。不剥壳
+// 时只看外层命令名 busybox ⇒ 任意 applet 落 MODIFY 免确认。
+var multicallWrappers = map[string]bool{
+	"busybox": true,
+	"toybox":  true,
+}
+
 // peelWrapper strips one wrapper layer. ok is false when name is not a
 // wrapper (or carries no inner command), and the caller judges it as-is.
 func peelWrapper(name string, args []string) (inner string, rest []string, ok bool) {
+	if multicallWrappers[name] {
+		i := 0
+		for i < len(args) && strings.HasPrefix(args[i], "-") && args[i] != "-" {
+			i++ // 跳过 busybox/toybox 自身的全局旗标，落在 applet 上
+		}
+		if i >= len(args) {
+			return "", nil, false
+		}
+		return args[i], args[i+1:], true
+	}
 	vf, isWrapper := peelValueFlags[name]
 	if !isWrapper && !peelBare[name] {
 		return "", nil, false
