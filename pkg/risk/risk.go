@@ -899,21 +899,116 @@ var peelElsewhere = map[string]elsewhereRule{
 	"ssh": {text: sshRemoteText},
 	// rsync 的 -e / --rsh / --rsync-path 也是**一条命令**（前者本机起，后者远端起）。
 	"rsync": {text: rsyncProgramText},
+	// vim/vi/nvim 的 -c/--cmd/+cmd 与 socat 的 EXEC:/SYSTEM: 地址会把
+	// 载荷交给子进程执行（kit#76）：取出来按 shell 文本递归判。
+	"vim":   {text: vimShellText},
+	"vi":    {text: vimShellText},
+	"nvim":  {text: vimShellText},
+	"socat": {text: socatProgramText},
 }
 
 // tarProgramText 取出 tar 会去执行的那条命令行（没有就返回空）。
-// ⚠️ 三个旗标是同一条纪律的三个拼写：--to-command / --use-compress-program / -I。
+// ⚠️ 同一纪律的多个拼写：--to-command / --use-compress-program /
+// --rsh-command / -I / --info-script / -F，以及 GNU tar 的
+// --checkpoint-action=exec=<cmd>（配合 --checkpoint=1 必触发，kit#76）。
 func tarProgramText(args []string) string {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		for _, long := range []string{"--to-command=", "--use-compress-program=", "--rsh-command="} {
+		for _, long := range []string{"--to-command=", "--use-compress-program=", "--rsh-command=", "--info-script=", "--new-volume-script="} {
 			if v, ok := strings.CutPrefix(a, long); ok {
 				return v
 			}
 		}
-		if a == "--to-command" || a == "--use-compress-program" || a == "--rsh-command" || a == "-I" {
+		if v, ok := strings.CutPrefix(a, "--checkpoint-action="); ok {
+			if s := tarCheckpointExec(v); s != "" {
+				return s
+			}
+			continue
+		}
+		if a == "--checkpoint-action" {
+			if i+1 < len(args) {
+				i++
+				if s := tarCheckpointExec(args[i]); s != "" {
+					return s
+				}
+			}
+			continue
+		}
+		if a == "--to-command" || a == "--use-compress-program" || a == "--rsh-command" || a == "--info-script" || a == "--new-volume-script" || a == "-I" || a == "-F" {
 			if i+1 < len(args) {
 				return args[i+1]
+			}
+		}
+	}
+	return ""
+}
+
+// tarCheckpointExec 取 --checkpoint-action 的 exec=<cmd> 载荷（其它动作
+// 如 dot/echo 不执行命令）；非 exec 动作返回空。
+func tarCheckpointExec(action string) string {
+	if v, ok := strings.CutPrefix(action, "exec="); ok {
+		return v
+	}
+	return ""
+}
+
+// vimShellText 取 vim/vi/nvim 会交给子进程执行的 ex 命令载荷：-c/--cmd
+// 的独立值与内联形、+cmd 形态。只认 shell 逃逸 :!cmd 与 system(...)；
+// 其它 ex 命令（:set、:wq）返回空。
+func vimShellText(args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		var cmd string
+		switch {
+		case a == "-c" || a == "--cmd":
+			if i+1 < len(args) {
+				cmd = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "--cmd="):
+			cmd = strings.TrimPrefix(a, "--cmd=")
+		case strings.HasPrefix(a, "-c") && len(a) > 2:
+			cmd = a[2:]
+		case strings.HasPrefix(a, "+") && len(a) > 1:
+			cmd = a[1:]
+		}
+		if s := vimExShell(cmd); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// vimExShell 从一条 ex 命令里取出要执行的 shell 文本：:!cmd 的 cmd 与
+// call system('cmd') 的引号内容。不认识的 ex 命令返回空（不是 shell）。
+func vimExShell(cmd string) string {
+	c := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cmd), ":"))
+	if strings.HasPrefix(c, "!") {
+		return strings.TrimSpace(c[1:])
+	}
+	i := strings.Index(c, "system(")
+	if i < 0 {
+		return ""
+	}
+	rest := strings.TrimLeft(c[i+len("system("):], " 	")
+	if rest == "" || (rest[0] != '\'' && rest[0] != '"') {
+		return ""
+	}
+	q := rest[0]
+	if end := strings.IndexByte(rest[1:], q); end >= 0 {
+		return rest[1 : 1+end]
+	}
+	return ""
+}
+
+// socatProgramText 取 socat 地址里的 EXEC:/SYSTEM: 命令载荷（socat 会
+// 把它交给子进程执行）；普通地址（TCP、OPEN、-）返回空。
+func socatProgramText(args []string) string {
+	for _, a := range args {
+		up := strings.ToUpper(a)
+		for _, p := range []string{"EXEC:", "SYSTEM:"} {
+			if strings.HasPrefix(up, p) && len(a) > len(p) {
+				return a[len(p):]
 			}
 		}
 	}
